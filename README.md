@@ -3,6 +3,13 @@
 Внутренняя ESB-шина для межсервисного (`east-west`) взаимодействия и интеграций в Kubernetes (`ruto` остаётся на периметре для внешнего трафика).
 
 - [Стратегия и целевая архитектура](docs/strategy.md)
+- [План реализации Этапа 1 (Sync Router & Core)](docs/stage-1-plan.md)
+
+## Тестовый стенд
+
+- **Локальный wildcard DNS (macOS):** зона `*.dev.local` (в т.ч. `*.spine.dev.local`) через `/etc/resolver/dev.local` + `dnsmasq` уже резолвится на хосте в `127.0.0.1` — можно использовать `SPINE_DOMAIN=spine.dev.local` для локального запуска и тестов с хоста (на свободном порту, не пересекаясь с локальным прокси на `80`/`443`).
+- **Локальный Kubernetes:** в **Docker Desktop** на ноутбуке настроен локальный кластер Kubernetes (контекст `docker-desktop`). Его можно использовать для интеграционного тестирования k8s-дискавери (`Pods`, `EndpointSlices`, `Services`), правил CoreDNS (для трафика внутри подов зона добавляется в `kube-system/coredns`) и сценариев Zero-Downtime.
+- **Тестовая БД:** одноразовый контейнер `postgres:17` в Docker.
 
 ### DB dump:
 

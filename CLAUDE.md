@@ -8,6 +8,15 @@
 Ставятся из `github.com/rendau/go-service-skill` (`install.sh`); если их нет в списке скиллов —
 предложи разработчику установить.
 
+## Архитектурные документы и тестовый стенд
+
+- Целевая архитектура и этапы развития шины: `docs/strategy.md`.
+- Детальный план реализации Этапа 1 (`spine-sync-router` + `spine-core`): `docs/stage-1-plan.md`.
+- **Тестовый стенд:**
+  - Локальный wildcard DNS на macOS: зона `*.dev.local` (включая `*.spine.dev.local`) через `/etc/resolver/dev.local` и `dnsmasq` уже резолвится на хосте в `127.0.0.1` — удобно использовать `SPINE_DOMAIN=spine.dev.local` при локальном запуске/тестах с хоста (на свободном порту, чтобы не конфликтовать с локальным прокси на `80`/`443`).
+  - В **Docker Desktop** настроен локальный кластер Kubernetes (контекст `docker-desktop`) — используется для тестирования интеграции с k8s API (`Pods`, `EndpointSlices`, `Services`), настройки кластерного CoreDNS и проверки Zero-Downtime сценариев.
+  - Одноразовая PostgreSQL для `go test` поднимается через Docker (`postgres:17`).
+
 ---
 
 ## Структура проекта
