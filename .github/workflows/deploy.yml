@@ -2,11 +2,15 @@ name: Deploy
 on:
   push:
     branches:
-      - disabled
+      - master
+      - develop
 jobs:
   build:
     name: Build and deploy
     runs-on: yc-arc
+    permissions:
+      contents: read
+      packages: write
     env:
       OWNER: rendau
       CORE_IMAGE: spine-core
