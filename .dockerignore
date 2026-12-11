@@ -1,0 +1,9 @@
+.git
+.idea
+.vscode
+bin
+web/node_modules
+*.log
+*.custom
+.env
+.env.*

@@ -1,0 +1,140 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spine-router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: spine-router
+    app.kubernetes.io/name: spine-router
+    {{- include "spine.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.router.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: spine-router
+  template:
+    metadata:
+      labels:
+        app: spine-router
+        app.kubernetes.io/name: spine-router
+        {{- include "spine.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.router.service.systemPort | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      {{- if .Values.rbac.create }}
+      serviceAccountName: spine
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.router.terminationGracePeriodSeconds }}
+      {{- if .Values.router.podAntiAffinity.enabled }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: spine-router
+                topologyKey: kubernetes.io/hostname
+      {{- end }}
+      containers:
+        - name: spine-router
+          image: "{{ .Values.router.image.repository }}:{{ .Values.router.image.tag }}"
+          imagePullPolicy: {{ .Values.router.image.pullPolicy }}
+          ports:
+            - name: proxy
+              containerPort: {{ .Values.router.service.targetPort }}
+              protocol: TCP
+            - name: system
+              containerPort: {{ .Values.router.service.systemPort }}
+              protocol: TCP
+          env:
+            - name: ROUTER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          envFrom:
+            {{- if .Values.kusec.enabled }}
+            - configMapRef:
+                name: {{ .Values.kusec.routerConfigMapName }}
+            - secretRef:
+                name: {{ .Values.kusec.routerSecretName }}
+            {{- else }}
+            - configMapRef:
+                name: spine-router-config
+            - secretRef:
+                name: spine-router-secret
+            {{- end }}
+          volumeMounts:
+            - name: snapshot-cache
+              mountPath: /var/cache/spine
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: system
+            initialDelaySeconds: 1
+            periodSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: system
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.router.resources | nindent 12 }}
+      volumes:
+        - name: snapshot-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spine-router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: spine-router
+    {{- include "spine.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.router.service.type }}
+  selector:
+    app: spine-router
+  ports:
+    - name: http
+      port: {{ .Values.router.service.httpPort }}
+      targetPort: proxy
+      protocol: TCP
+    - name: grpc
+      port: {{ .Values.router.service.grpcPort }}
+      targetPort: proxy
+      protocol: TCP
+      appProtocol: grpc
+    - name: system
+      port: {{ .Values.router.service.systemPort }}
+      targetPort: system
+      protocol: TCP
+{{- if .Values.router.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: spine-router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spine.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.router.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      app: spine-router
+{{- end }}

@@ -1,0 +1,140 @@
+syntax = "proto3";
+
+package spine_v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "common/common.proto";
+
+option go_package = "/spine_v1";
+
+service UsrService {
+  rpc List(UsrListReq) returns (UsrListRep) {
+    option (google.api.http) = {
+      get: "/usr"
+    };
+  }
+
+  rpc Get(UsrGetReq) returns (UsrMain) {
+    option (google.api.http) = {
+      get: "/usr/{id}"
+    };
+  }
+
+  rpc Create(UsrCreateReq) returns (UsrCreateRep) {
+    option (google.api.http) = {
+      post: "/usr"
+      body: "*"
+    };
+  }
+
+  rpc Update(UsrUpdateReq) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      put: "/usr/{id}"
+      body: "*"
+    };
+  }
+
+  rpc Delete(UsrGetReq) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      delete: "/usr/{id}"
+    };
+  }
+
+  rpc Login(UsrLoginReq) returns (UsrLoginRep) {
+    option (google.api.http) = {
+      post: "/usr/login"
+      body: "*"
+    };
+  }
+
+  rpc Logout(google.protobuf.Empty) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      post: "/usr/logout"
+    };
+  }
+
+  rpc BootstrapStatus(google.protobuf.Empty) returns (UsrBootstrapStatusRep) {
+    option (google.api.http) = {
+      get: "/usr/bootstrap/status"
+    };
+  }
+
+  rpc GetProfile(google.protobuf.Empty) returns (UsrMain) {
+    option (google.api.http) = {
+      get: "/usr/profile"
+    };
+  }
+
+  rpc UpdateProfile(UsrUpdateProfileReq) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      put: "/usr/profile"
+      body: "*"
+    };
+  }
+}
+
+message UsrMain {
+  int64 id = 1;
+  google.protobuf.Timestamp created_at = 2;
+  google.protobuf.Timestamp modified_at = 3;
+  bool active = 4;
+  bool is_admin = 5;
+  string name = 6;
+  string username = 7;
+}
+
+message UsrListReq {
+  common.ListParamsSt list_params = 1;
+  optional bool active = 2;
+  optional string search = 3;
+  repeated int64 ids = 4;
+}
+
+message UsrListRep {
+  common.PaginationInfoSt pagination_info = 1;
+  repeated UsrMain results = 2;
+}
+
+message UsrGetReq {
+  int64 id = 1;
+}
+
+message UsrCreateReq {
+  optional bool active = 1;
+  optional bool is_admin = 2;
+  optional string name = 3;
+  optional string username = 4;
+  optional string password = 5;
+}
+
+message UsrCreateRep {
+  int64 id = 1;
+}
+
+message UsrUpdateReq {
+  int64 id = 1;
+  optional bool active = 2;
+  optional bool is_admin = 3;
+  optional string name = 4;
+  optional string username = 5;
+  optional string password = 6;
+}
+
+message UsrLoginReq {
+  string username = 1;
+  string password = 2;
+}
+
+message UsrLoginRep {}
+
+message UsrBootstrapStatusRep {
+  bool can_create_first_admin = 1;
+}
+
+message UsrUpdateProfileReq {
+  optional string name = 1;
+  optional string password = 2;
+  optional string current_password = 3;
+}

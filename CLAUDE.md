@@ -13,24 +13,36 @@
 - Целевая архитектура и этапы развития шины: `docs/strategy.md`.
 - Детальный план реализации Этапа 1 (`spine-sync-router` + `spine-core`): `docs/stage-1-plan.md`.
 - **Тестовый стенд:**
-  - Локальный wildcard DNS на macOS: зона `*.dev.local` (включая `*.spine.dev.local`) через `/etc/resolver/dev.local` и `dnsmasq` уже резолвится на хосте в `127.0.0.1` — удобно использовать `SPINE_DOMAIN=spine.dev.local` при локальном запуске/тестах с хоста (на свободном порту, чтобы не конфликтовать с локальным прокси на `80`/`443`).
-  - В **Docker Desktop** настроен локальный кластер Kubernetes (контекст `docker-desktop`) — используется для тестирования интеграции с k8s API (`Pods`, `EndpointSlices`, `Services`), настройки кластерного CoreDNS и проверки Zero-Downtime сценариев.
-  - Одноразовая PostgreSQL для `go test` поднимается через Docker (`postgres:17`).
+  - **PostgreSQL 17 (Docker, одноразовый для `go test` и локального `core`):**
+    - Запуск: `docker run --rm -d --name spine-test-pg -e POSTGRES_USER=spine -e POSTGRES_PASSWORD=spine -e POSTGRES_DB=spine -p 55433:5432 postgres:17`
+    - DSN (`TEST_PG_DSN` / `PG_DSN`): `postgres://spine:spine@localhost:55433/spine?sslmode=disable`
+    - Остановка после тестов: `docker stop spine-test-pg`
+  - **Локальный запуск на хосте (macOS):**
+    - Wildcard DNS `*.dev.local` (включая `*.spine.dev.local`) через `/etc/resolver/dev.local` + `dnsmasq` уже резолвится в `127.0.0.1`.
+    - `spine-core`: `PG_DSN=postgres://spine:spine@localhost:55433/spine?sslmode=disable JWT_SECRET=spine-local-test-secret ROUTER_TOKEN=spine-local-router-token SPINE_DOMAIN=spine.dev.local HTTP_PORT=9090 GRPC_PORT=5050 SYSTEM_PORT=3003 go run ./cmd/core` (первый админ при пустой БД: `admin` / `spine-local-admin`).
+    - `spine-sync-router`: `PROXY_PORT=8088 SYSTEM_PORT=3004 SPINE_DOMAIN=spine.dev.local CORE_GRPC_ADDRESS=127.0.0.1:5050 ROUTER_TOKEN=spine-local-router-token go run ./cmd/router`
+    - `web` (dev): `VITE_API_PROXY_TARGET=http://localhost:9090 npm --prefix web run dev` → `http://localhost:5173`.
+  - **Локальный Kubernetes (`docker-desktop`):**
+    - Чарт для тестов: `deploy/helm/spine` (значения локального кластера — `deploy/testbed/values-docker-desktop.yaml`, CoreDNS — `deploy/testbed/coredns-docker-desktop.yaml`).
+    - Полный сценарий развёртывания и проверки Zero-Downtime в `docker-desktop`: `./deploy/testbed/run-k8s-zerodowntime.sh`.
 
 ---
 
 ## Структура проекта
 
 ### Верхний уровень
-- `cmd/main.go` — entrypoint, поднимает `internal/app.App`.
+- `cmd/core/main.go` — entrypoint Control Plane (`spine-core`: Postgres, миграции, gRPC + HTTP-gateway `/api/*`, раздача `web/`).
+- `cmd/router/main.go` — entrypoint Data Plane (`spine-sync-router`: потоковый `HTTP/1.1 + h2c` прокси без зависимости от Postgres).
+- `web/` — Vue 3 + Vite SPA веб-админка (единый бандл без code-splitting, `.br`/`.gz` сжатие при сборке).
 - `internal/` — бизнес-логика и инфраструктура (закрытые пакеты).
 - `api/proto/` — исходные `.proto` данного сервиса.
 - `pkg/proto/` — сгенерированный код protobuf/grpc/gateway (**не редактировать вручную**).
 - `migrations/` — SQL миграции Postgres.
-- `docs/` — swagger JSON и статические доки, выдаются через `/docs/*`.
-- `vendor-proto/` — внешние `.proto` зависимости (`make refresh-vendor-proto` из `PROTOS_REPO`
-  в `Makefile`; пустой — обновляются только вместе с шаблоном).
-- `Dockerfile`, `Makefile` — сборка, запуск, генерация proto.
+- `docs/` — архитектурные документы и swagger JSON, выдаются через `/docs/*`.
+- `deploy/` — Helm-чарт (`deploy/helm/spine`), шаблон зоны CoreDNS (`deploy/coredns/`) и стенд `docker-desktop` (`deploy/testbed/`).
+- `docker/` — `Dockerfile.core` и `Dockerfile.router`.
+- `vendor-proto/` — внешние `.proto` зависимости.
+- `Makefile` — сборка `core`/`router`/`web`, генерация proto.
 - `.env.example`, `.migrate_scripts.example` — примеры окружения и миграций.
 
 ### Внутренние пакеты (`internal/`)

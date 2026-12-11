@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spine-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: spine-core
+    app.kubernetes.io/name: spine-core
+    {{- include "spine.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.core.replicas }}
+  selector:
+    matchLabels:
+      app: spine-core
+  template:
+    metadata:
+      labels:
+        app: spine-core
+        app.kubernetes.io/name: spine-core
+        {{- include "spine.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.core.service.systemPort | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      {{- if .Values.rbac.create }}
+      serviceAccountName: spine
+      {{- end }}
+      containers:
+        - name: spine-core
+          image: "{{ .Values.core.image.repository }}:{{ .Values.core.image.tag }}"
+          imagePullPolicy: {{ .Values.core.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+            - name: grpc
+              containerPort: 5050
+              protocol: TCP
+            - name: system
+              containerPort: 3003
+              protocol: TCP
+          envFrom:
+            {{- if .Values.kusec.enabled }}
+            - configMapRef:
+                name: {{ .Values.kusec.coreConfigMapName }}
+            - secretRef:
+                name: {{ .Values.kusec.coreSecretName }}
+            {{- else }}
+            - configMapRef:
+                name: spine-core-config
+            - secretRef:
+                name: spine-core-secret
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: system
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: system
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.core.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spine-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: spine-core
+    {{- include "spine.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: spine-core
+  ports:
+    - name: http
+      port: {{ .Values.core.service.httpPort }}
+      targetPort: http
+      protocol: TCP
+    - name: grpc
+      port: {{ .Values.core.service.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: grpc
+    - name: system
+      port: {{ .Values.core.service.systemPort }}
+      targetPort: system
+      protocol: TCP
+{{- if .Values.core.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: spine-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spine.labels" . | nindent 4 }}
+spec:
+  {{- if .Values.core.ingress.className }}
+  ingressClassName: {{ .Values.core.ingress.className }}
+  {{- end }}
+  {{- if .Values.core.ingress.tlsSecretName }}
+  tls:
+    - hosts:
+        - {{ .Values.core.ingress.host }}
+      secretName: {{ .Values.core.ingress.tlsSecretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.core.ingress.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: spine-core
+                port:
+                  name: http
+{{- end }}

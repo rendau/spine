@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package spine_v1;
+
+import "google/api/annotations.proto";
+
+option go_package = "/spine_v1";
+
+service K8sSvcService {
+  rpc List(K8sSvcListReq) returns (K8sSvcListRep) {
+    option (google.api.http) = {
+      get: "/k8s-svc"
+    };
+  }
+}
+
+message K8sSvcListReq {
+  optional string search = 1;
+  optional string namespace = 2;
+}
+
+message K8sSvcListRep {
+  bool k8s_available = 1;
+  repeated K8sSvcItem results = 2;
+}
+
+message K8sSvcItem {
+  string namespace = 1;
+  string name = 2;
+  string suggested_alias = 3;
+  int32 suggested_http_port = 4;
+  int32 suggested_grpc_port = 5;
+  repeated K8sSvcPort ports = 6;
+  bool registered = 7;
+  int64 registered_svc_id = 8;
+  string registered_alias = 9;
+}
+
+message K8sSvcPort {
+  string name = 1;
+  int32 port = 2;
+  string protocol = 3;
+  string app_protocol = 4;
+}

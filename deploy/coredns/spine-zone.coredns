@@ -1,0 +1,17 @@
+# Wildcard-зона шины Spine для CoreDNS:
+# - Yandex Managed Kubernetes: положить в ConfigMap kube-system/coredns-user
+# - k3s: положить в ConfigMap kube-system/coredns-custom (ключ spine.server)
+# - Vanilla k8s / Docker Desktop: добавить блок в Corefile внутри ConfigMap kube-system/coredns
+
+spine.internal:53 {
+    errors
+    rewrite stop {
+        name regex ^(.+)\.spine\.internal\.$ spine-router.spine.svc.cluster.local.
+        answer auto
+    }
+    kubernetes cluster.local in-addr.arpa ip6.arpa {
+        pods insecure
+        fallthrough in-addr.arpa ip6.arpa
+        ttl 10
+    }
+}

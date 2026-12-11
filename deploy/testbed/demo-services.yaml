@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spine-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-target
+  namespace: spine-demo
+  labels:
+    app: echo-target
+    app.kubernetes.io/name: echo-target
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: echo-target
+  template:
+    metadata:
+      labels:
+        app: echo-target
+        app.kubernetes.io/name: echo-target
+    spec:
+      containers:
+        - name: echo
+          image: hashicorp/http-echo:1.0
+          args:
+            - "-listen=:8080"
+            - "-text={\"service\":\"echo-target\",\"status\":\"ok\"}"
+          env:
+            - name: TZ
+              value: Asia/Almaty
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-target
+  namespace: spine-demo
+spec:
+  selector:
+    app: echo-target
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

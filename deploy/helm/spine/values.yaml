@@ -1,0 +1,95 @@
+timezone: Asia/Almaty
+spineDomain: spine.internal
+
+# В боевых кластерах конфигурация и секреты поставляются через kusec (configMapRef + secretRef).
+# Для локального тестирования (docker-desktop) оставьте enabled: false — чарт создаст встроенные ConfigMap/Secret.
+kusec:
+  enabled: false
+  coreConfigMapName: kusec-spine-core
+  coreSecretName: kusec-spine-core
+  routerConfigMapName: kusec-spine-router
+  routerSecretName: kusec-spine-router
+
+rbac:
+  create: true
+
+core:
+  replicas: 1
+  image:
+    repository: ghcr.io/rendau/spine-core
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    httpPort: 80
+    grpcPort: 5050
+    systemPort: 3003
+  # Используется только при kusec.enabled == false (локальный стенд)
+  localConfig:
+    pgDsn: "postgres://spine:spine@spine-pg:5432/spine?sslmode=disable"
+    jwtSecret: "local-dev-jwt-secret-change-me"
+    routerToken: "local-dev-router-token"
+    prometheusUrl: ""
+    withMetrics: "true"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  ingress:
+    enabled: false
+    className: ""
+    host: spine.example.com
+    tlsSecretName: ""
+
+router:
+  replicas: 2
+  image:
+    repository: ghcr.io/rendau/spine-router
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    httpPort: 80
+    grpcPort: 5050
+    targetPort: 8080
+    systemPort: 3003
+  terminationGracePeriodSeconds: 60
+  # Используется только при kusec.enabled == false
+  localConfig:
+    drainDelay: "12s"
+    shutdownTimeout: "30s"
+    maxConnectionAge: "3m"
+    quarantineTtl: "12s"
+    withMetrics: "true"
+  pdb:
+    enabled: true
+    minAvailable: 1
+  podAntiAffinity:
+    enabled: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 1000m
+      memory: 256Mi
+
+# Опциональная встроенная БД только для локального стенда docker-desktop (на бою выключена)
+postgresql:
+  enabled: false
+  image: postgres:17-alpine
+  db: spine
+  user: spine
+  password: spine
+  # Настройки PGTune рассчитаны от лимита пода resources.limits.memory = 256Mi:
+  # shared_buffers = 64MB (25%), effective_cache_size = 192MB (75%),
+  # work_mem = 4MB, maintenance_work_mem = 32MB, max_connections = 30
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi

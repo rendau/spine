@@ -7,10 +7,15 @@ go.work
 go.work.sum
 release/*
 build/
+cmd/build/
 .env
+.env.core
+.env.router
 conf.yml
 .migrate_scripts
 /svc
+/core
+/router
 cover.out
 cover.html
 .vscode
@@ -21,3 +26,7 @@ cover.html
 
 # локальный тулчейн proto (make proto-tools)
 /bin/
+
+# фронт
+web/node_modules/
+web/dist/

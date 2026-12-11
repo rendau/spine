@@ -7,9 +7,21 @@
 
 ## Тестовый стенд
 
+- **Тестовая БД (Docker, одноразовый `postgres:17`):**
+  ```bash
+  docker run --rm -d --name spine-test-pg \
+    -e POSTGRES_USER=spine -e POSTGRES_PASSWORD=spine -e POSTGRES_DB=spine \
+    -p 55433:5432 postgres:17
+  TEST_PG_DSN="postgres://spine:spine@localhost:55433/spine?sslmode=disable" go test -race ./...
+  docker stop spine-test-pg
+  ```
 - **Локальный wildcard DNS (macOS):** зона `*.dev.local` (в т.ч. `*.spine.dev.local`) через `/etc/resolver/dev.local` + `dnsmasq` уже резолвится на хосте в `127.0.0.1` — можно использовать `SPINE_DOMAIN=spine.dev.local` для локального запуска и тестов с хоста (на свободном порту, не пересекаясь с локальным прокси на `80`/`443`).
-- **Локальный Kubernetes:** в **Docker Desktop** на ноутбуке настроен локальный кластер Kubernetes (контекст `docker-desktop`). Его можно использовать для интеграционного тестирования k8s-дискавери (`Pods`, `EndpointSlices`, `Services`), правил CoreDNS (для трафика внутри подов зона добавляется в `kube-system/coredns`) и сценариев Zero-Downtime.
-- **Тестовая БД:** одноразовый контейнер `postgres:17` в Docker.
+- **Локальный Kubernetes (`docker-desktop`):**
+  - Helm-чарт: `deploy/helm/spine`, конфигурация CoreDNS: `deploy/coredns/spine-zone.coredns`.
+  - Автоматический сценарий деплоя и полевого теста Zero-Downtime в `docker-desktop`:
+    ```bash
+    ./deploy/testbed/run-k8s-zerodowntime.sh
+    ```
 
 ### DB dump:
 

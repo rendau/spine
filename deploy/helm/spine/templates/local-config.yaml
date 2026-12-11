@@ -1,0 +1,63 @@
+{{- if not .Values.kusec.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spine-core-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spine.labels" . | nindent 4 }}
+data:
+  TZ: {{ .Values.timezone | quote }}
+  HTTP_PORT: "80"
+  GRPC_PORT: "5050"
+  SYSTEM_PORT: "3003"
+  SPINE_DOMAIN: {{ .Values.spineDomain | quote }}
+  PROMETHEUS_URL: {{ .Values.core.localConfig.prometheusUrl | quote }}
+  WITH_METRICS: {{ .Values.core.localConfig.withMetrics | quote }}
+  K8S_MODE: "incluster"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: spine-core-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spine.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  PG_DSN: {{ .Values.core.localConfig.pgDsn | quote }}
+  JWT_SECRET: {{ .Values.core.localConfig.jwtSecret | quote }}
+  ROUTER_TOKEN: {{ .Values.core.localConfig.routerToken | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spine-router-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spine.labels" . | nindent 4 }}
+data:
+  TZ: {{ .Values.timezone | quote }}
+  PROXY_PORT: {{ .Values.router.service.targetPort | quote }}
+  SYSTEM_PORT: {{ .Values.router.service.systemPort | quote }}
+  SPINE_DOMAIN: {{ .Values.spineDomain | quote }}
+  CORE_GRPC_ADDRESS: {{ printf "spine-core.%s.svc.cluster.local:%v" .Release.Namespace .Values.core.service.grpcPort | quote }}
+  SNAPSHOT_CACHE_PATH: "/var/cache/spine/snapshot.json"
+  DRAIN_DELAY: {{ .Values.router.localConfig.drainDelay | quote }}
+  SHUTDOWN_TIMEOUT: {{ .Values.router.localConfig.shutdownTimeout | quote }}
+  MAX_CONNECTION_AGE: {{ .Values.router.localConfig.maxConnectionAge | quote }}
+  QUARANTINE_TTL: {{ .Values.router.localConfig.quarantineTtl | quote }}
+  WITH_METRICS: {{ .Values.router.localConfig.withMetrics | quote }}
+  K8S_MODE: "incluster"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: spine-router-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spine.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  ROUTER_TOKEN: {{ .Values.core.localConfig.routerToken | quote }}
+{{- end }}

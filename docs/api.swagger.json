@@ -1,0 +1,1460 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "spine_v1/k8s_svc.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "K8sSvcService"
+    },
+    {
+      "name": "MonitoringService"
+    },
+    {
+      "name": "RouterService"
+    },
+    {
+      "name": "SnapshotService"
+    },
+    {
+      "name": "SvcService"
+    },
+    {
+      "name": "UsrService"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/k8s-svc": {
+      "get": {
+        "operationId": "K8sSvcService_List",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1K8sSvcListRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "K8sSvcService"
+        ]
+      }
+    },
+    "/monitoring/series": {
+      "get": {
+        "operationId": "MonitoringService_GetSeries",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1MonitoringSeriesRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "caller",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MonitoringService"
+        ]
+      }
+    },
+    "/monitoring/topology": {
+      "get": {
+        "operationId": "MonitoringService_GetTopology",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1MonitoringTopologyRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "window",
+            "description": "\"5m\" | \"15m\" | \"1h\" | \"24h\"",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MonitoringService"
+        ]
+      }
+    },
+    "/router": {
+      "get": {
+        "operationId": "RouterService_List",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1RouterListRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "RouterService"
+        ]
+      }
+    },
+    "/snapshot/version": {
+      "get": {
+        "operationId": "SnapshotService_GetVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1SnapshotVersionRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "SnapshotService"
+        ]
+      }
+    },
+    "/svc": {
+      "get": {
+        "operationId": "SvcService_List",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1SvcListRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "list_params.page",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          },
+          {
+            "name": "list_params.page_size",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          },
+          {
+            "name": "list_params.with_total_count",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "list_params.only_count",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "list_params.sort_name",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "list_params.sort",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "int64"
+            },
+            "collectionFormat": "multi"
+          }
+        ],
+        "tags": [
+          "SvcService"
+        ]
+      },
+      "post": {
+        "operationId": "SvcService_Create",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1SvcCreateRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/spine_v1SvcCreateReq"
+            }
+          }
+        ],
+        "tags": [
+          "SvcService"
+        ]
+      }
+    },
+    "/svc/{id}": {
+      "get": {
+        "operationId": "SvcService_Get",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1SvcMain"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "SvcService"
+        ]
+      },
+      "delete": {
+        "operationId": "SvcService_Delete",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "SvcService"
+        ]
+      },
+      "put": {
+        "operationId": "SvcService_Update",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/spine_v1SvcServiceUpdateBody"
+            }
+          }
+        ],
+        "tags": [
+          "SvcService"
+        ]
+      }
+    },
+    "/usr": {
+      "get": {
+        "operationId": "UsrService_List",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrListRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "list_params.page",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          },
+          {
+            "name": "list_params.page_size",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          },
+          {
+            "name": "list_params.with_total_count",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "list_params.only_count",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "list_params.sort_name",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "list_params.sort",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "int64"
+            },
+            "collectionFormat": "multi"
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      },
+      "post": {
+        "operationId": "UsrService_Create",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrCreateRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrCreateReq"
+            }
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      }
+    },
+    "/usr/bootstrap/status": {
+      "get": {
+        "operationId": "UsrService_BootstrapStatus",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrBootstrapStatusRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "UsrService"
+        ]
+      }
+    },
+    "/usr/login": {
+      "post": {
+        "operationId": "UsrService_Login",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrLoginRep"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrLoginReq"
+            }
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      }
+    },
+    "/usr/logout": {
+      "post": {
+        "operationId": "UsrService_Logout",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "UsrService"
+        ]
+      }
+    },
+    "/usr/profile": {
+      "get": {
+        "operationId": "UsrService_GetProfile",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrMain"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "UsrService"
+        ]
+      },
+      "put": {
+        "operationId": "UsrService_UpdateProfile",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrUpdateProfileReq"
+            }
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      }
+    },
+    "/usr/{id}": {
+      "get": {
+        "operationId": "UsrService_Get",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrMain"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      },
+      "delete": {
+        "operationId": "UsrService_Delete",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      },
+      "put": {
+        "operationId": "UsrService_Update",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/spine_v1UsrServiceUpdateBody"
+            }
+          }
+        ],
+        "tags": [
+          "UsrService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "commonListParamsSt": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string",
+          "format": "int64"
+        },
+        "page_size": {
+          "type": "string",
+          "format": "int64"
+        },
+        "with_total_count": {
+          "type": "boolean"
+        },
+        "only_count": {
+          "type": "boolean"
+        },
+        "sort_name": {
+          "type": "string"
+        },
+        "sort": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "commonPaginationInfoSt": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string",
+          "format": "int64"
+        },
+        "page_size": {
+          "type": "string",
+          "format": "int64"
+        },
+        "total_count": {
+          "type": "string",
+          "format": "int64"
+        }
+      }
+    },
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    },
+    "spine_v1K8sSvcItem": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "suggested_alias": {
+          "type": "string"
+        },
+        "suggested_http_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "suggested_grpc_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1K8sSvcPort"
+          }
+        },
+        "registered": {
+          "type": "boolean"
+        },
+        "registered_svc_id": {
+          "type": "string",
+          "format": "int64"
+        },
+        "registered_alias": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1K8sSvcListRep": {
+      "type": "object",
+      "properties": {
+        "k8s_available": {
+          "type": "boolean"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1K8sSvcItem"
+          }
+        }
+      }
+    },
+    "spine_v1K8sSvcPort": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "app_protocol": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1MonitoringEdge": {
+      "type": "object",
+      "properties": {
+        "caller": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "rps": {
+          "type": "number",
+          "format": "double"
+        },
+        "error_rps": {
+          "type": "number",
+          "format": "double"
+        },
+        "error_rate": {
+          "type": "number",
+          "format": "double"
+        },
+        "p50_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p95_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p99_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "spine_v1MonitoringLatencyPoint": {
+      "type": "object",
+      "properties": {
+        "ts_unix": {
+          "type": "string",
+          "format": "int64"
+        },
+        "p50_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p95_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p95_overhead_ms": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "spine_v1MonitoringRpsPoint": {
+      "type": "object",
+      "properties": {
+        "ts_unix": {
+          "type": "string",
+          "format": "int64"
+        },
+        "ok_rps": {
+          "type": "number",
+          "format": "double"
+        },
+        "err_rps": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "spine_v1MonitoringSeriesRep": {
+      "type": "object",
+      "properties": {
+        "prometheus_available": {
+          "type": "boolean"
+        },
+        "rps_points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1MonitoringRpsPoint"
+          }
+        },
+        "latency_points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1MonitoringLatencyPoint"
+          }
+        }
+      }
+    },
+    "spine_v1MonitoringSummary": {
+      "type": "object",
+      "properties": {
+        "total_rps": {
+          "type": "number",
+          "format": "double"
+        },
+        "error_rps": {
+          "type": "number",
+          "format": "double"
+        },
+        "error_rate": {
+          "type": "number",
+          "format": "double"
+        },
+        "p50_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p95_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p99_upstream_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p50_overhead_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p95_overhead_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "p99_overhead_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "active_requests": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "spine_v1MonitoringTopologyRep": {
+      "type": "object",
+      "properties": {
+        "prometheus_configured": {
+          "type": "boolean"
+        },
+        "prometheus_available": {
+          "type": "boolean"
+        },
+        "error_message": {
+          "type": "string"
+        },
+        "window": {
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/definitions/spine_v1MonitoringSummary"
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1MonitoringEdge"
+          }
+        }
+      }
+    },
+    "spine_v1RouterListRep": {
+      "type": "object",
+      "properties": {
+        "current_snapshot_version": {
+          "type": "string",
+          "format": "int64"
+        },
+        "current_snapshot_hash": {
+          "type": "string"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1RouterStateItem"
+          }
+        }
+      }
+    },
+    "spine_v1RouterStateItem": {
+      "type": "object",
+      "properties": {
+        "router_id": {
+          "type": "string"
+        },
+        "host_name": {
+          "type": "string"
+        },
+        "pod_ip": {
+          "type": "string"
+        },
+        "snapshot_version": {
+          "type": "string",
+          "format": "int64"
+        },
+        "snapshot_hash": {
+          "type": "string"
+        },
+        "last_apply_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_seen_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_error": {
+          "type": "string"
+        },
+        "memory_alloc_bytes": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "goroutines_count": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "k8s_connected": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "in_sync": {
+          "type": "boolean"
+        }
+      }
+    },
+    "spine_v1SnapshotVersionRep": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "format": "int64"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "spine_domain": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "spine_v1SvcCreateRep": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "int64"
+        }
+      }
+    },
+    "spine_v1SvcCreateReq": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "k8s_namespace": {
+          "type": "string"
+        },
+        "k8s_service": {
+          "type": "string"
+        },
+        "upstream_host": {
+          "type": "string"
+        },
+        "http_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "grpc_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "tls_enabled": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "spine_v1SvcListRep": {
+      "type": "object",
+      "properties": {
+        "pagination_info": {
+          "$ref": "#/definitions/commonPaginationInfoSt"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1SvcMain"
+          }
+        },
+        "spine_domain": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1SvcMain": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "int64"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "modified_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "title": "\"k8s\" | \"external\""
+        },
+        "k8s_namespace": {
+          "type": "string"
+        },
+        "k8s_service": {
+          "type": "string"
+        },
+        "upstream_host": {
+          "type": "string"
+        },
+        "http_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "grpc_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "tls_enabled": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "spine_v1SvcServiceUpdateBody": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "k8s_namespace": {
+          "type": "string"
+        },
+        "k8s_service": {
+          "type": "string"
+        },
+        "upstream_host": {
+          "type": "string"
+        },
+        "http_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "grpc_port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "tls_enabled": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "spine_v1UsrBootstrapStatusRep": {
+      "type": "object",
+      "properties": {
+        "can_create_first_admin": {
+          "type": "boolean"
+        }
+      }
+    },
+    "spine_v1UsrCreateRep": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "int64"
+        }
+      }
+    },
+    "spine_v1UsrCreateReq": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "is_admin": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1UsrListRep": {
+      "type": "object",
+      "properties": {
+        "pagination_info": {
+          "$ref": "#/definitions/commonPaginationInfoSt"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/spine_v1UsrMain"
+          }
+        }
+      }
+    },
+    "spine_v1UsrLoginRep": {
+      "type": "object"
+    },
+    "spine_v1UsrLoginReq": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1UsrMain": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "int64"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "modified_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "is_admin": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1UsrServiceUpdateBody": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "is_admin": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        }
+      }
+    },
+    "spine_v1UsrUpdateProfileReq": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "current_password": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

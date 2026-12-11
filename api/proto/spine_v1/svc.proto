@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package spine_v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "common/common.proto";
+
+option go_package = "/spine_v1";
+
+service SvcService {
+  rpc List(SvcListReq) returns (SvcListRep) {
+    option (google.api.http) = {
+      get: "/svc"
+    };
+  }
+
+  rpc Get(SvcGetReq) returns (SvcMain) {
+    option (google.api.http) = {
+      get: "/svc/{id}"
+    };
+  }
+
+  rpc Create(SvcCreateReq) returns (SvcCreateRep) {
+    option (google.api.http) = {
+      post: "/svc"
+      body: "*"
+    };
+  }
+
+  rpc Update(SvcUpdateReq) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      put: "/svc/{id}"
+      body: "*"
+    };
+  }
+
+  rpc Delete(SvcGetReq) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      delete: "/svc/{id}"
+    };
+  }
+}
+
+message SvcMain {
+  int64 id = 1;
+  google.protobuf.Timestamp created_at = 2;
+  google.protobuf.Timestamp modified_at = 3;
+  string alias = 4;
+  string title = 5;
+  string description = 6;
+  string kind = 7; // "k8s" | "external"
+  string k8s_namespace = 8;
+  string k8s_service = 9;
+  string upstream_host = 10;
+  int32 http_port = 11;
+  int32 grpc_port = 12;
+  bool tls_enabled = 13;
+  bool enabled = 14;
+}
+
+message SvcListReq {
+  common.ListParamsSt list_params = 1;
+  optional bool enabled = 2;
+  optional string kind = 3;
+  optional string search = 4;
+  repeated int64 ids = 5;
+}
+
+message SvcListRep {
+  common.PaginationInfoSt pagination_info = 1;
+  repeated SvcMain results = 2;
+  string spine_domain = 3;
+}
+
+message SvcGetReq {
+  int64 id = 1;
+}
+
+message SvcCreateReq {
+  optional string alias = 1;
+  optional string title = 2;
+  optional string description = 3;
+  optional string kind = 4;
+  optional string k8s_namespace = 5;
+  optional string k8s_service = 6;
+  optional string upstream_host = 7;
+  optional int32 http_port = 8;
+  optional int32 grpc_port = 9;
+  optional bool tls_enabled = 10;
+  optional bool enabled = 11;
+}
+
+message SvcCreateRep {
+  int64 id = 1;
+}
+
+message SvcUpdateReq {
+  int64 id = 1;
+  optional string alias = 2;
+  optional string title = 3;
+  optional string description = 4;
+  optional string kind = 5;
+  optional string k8s_namespace = 6;
+  optional string k8s_service = 7;
+  optional string upstream_host = 8;
+  optional int32 http_port = 9;
+  optional int32 grpc_port = 10;
+  optional bool tls_enabled = 11;
+  optional bool enabled = 12;
+}

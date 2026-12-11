@@ -9,9 +9,17 @@ jobs:
     runs-on: yc-arc
     env:
       OWNER: rendau
-      IMAGE: spine:latest
+      CORE_IMAGE: spine-core
+      ROUTER_IMAGE: spine-router
+      TAG: ${{ github.ref_name == 'develop' && 'develop' || 'latest' }}
     steps:
       - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
       - uses: docker/login-action@v3
         with:
@@ -21,10 +29,15 @@ jobs:
 
       - run: go mod download
 
-      # - run: go test -v ./...
+      - run: go test ./...
 
-      - run: make
+      - run: |
+          (cd web && npm ci && npm run build) &
+          GOOS=linux GOARCH=amd64 make build
+          wait $!
 
-      - run: docker build -t ghcr.io/$OWNER/$IMAGE .
-
-      - run: docker push ghcr.io/$OWNER/$IMAGE
+      - run: |
+          docker build -f docker/Dockerfile.core -t ghcr.io/$OWNER/$CORE_IMAGE:$TAG .
+          docker build -f docker/Dockerfile.router -t ghcr.io/$OWNER/$ROUTER_IMAGE:$TAG .
+          docker push ghcr.io/$OWNER/$CORE_IMAGE:$TAG
+          docker push ghcr.io/$OWNER/$ROUTER_IMAGE:$TAG

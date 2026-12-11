@@ -1,0 +1,34 @@
+timezone: Asia/Almaty
+spineDomain: spine.internal
+
+kusec:
+  enabled: false
+
+postgresql:
+  enabled: true
+
+core:
+  replicas: 1
+  image:
+    repository: spine-core
+    tag: local
+    pullPolicy: IfNotPresent
+  localConfig:
+    pgDsn: "postgres://spine:spine@spine-pg:5432/spine?sslmode=disable"
+    jwtSecret: "docker-desktop-local-jwt-secret"
+    routerToken: "docker-desktop-local-router-token"
+    prometheusUrl: ""
+    withMetrics: "true"
+
+router:
+  replicas: 2
+  image:
+    repository: spine-router
+    tag: local
+    pullPolicy: IfNotPresent
+  localConfig:
+    drainDelay: "5s"
+    shutdownTimeout: "20s"
+    maxConnectionAge: "45s"
+    quarantineTtl: "10s"
+    withMetrics: "true"

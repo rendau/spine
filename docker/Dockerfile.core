@@ -1,0 +1,12 @@
+FROM alpine:latest
+
+RUN apk add --no-cache --upgrade ca-certificates tzdata curl
+
+WORKDIR /app
+
+COPY ./cmd/build/core ./core
+COPY ./docs ./docs
+COPY ./migrations ./migrations
+COPY ./web/dist ./web
+
+CMD ["./core"]

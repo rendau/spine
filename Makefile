@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := build
 
-BINARY_NAME = svc
+CORE_BINARY_NAME = core
+ROUTER_BINARY_NAME = router
 BUILD_PATH = cmd/build
 # сведения о сборке (internal/constant): версия, полный коммит, время сборки
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -43,21 +44,43 @@ PROTOC_PLUGINS = \
 
 .SILENT:
 
-build:
+build-core:
 	mkdir -p $(BUILD_PATH)
-	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BUILD_PATH)/$(BINARY_NAME) cmd/main.go
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BUILD_PATH)/$(CORE_BINARY_NAME) ./cmd/core
+
+build-router:
+	mkdir -p $(BUILD_PATH)
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BUILD_PATH)/$(ROUTER_BINARY_NAME) ./cmd/router
+
+build: build-core build-router
+
+build-linux:
+	mkdir -p $(BUILD_PATH)
+	GOOS=linux CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BUILD_PATH)/$(CORE_BINARY_NAME) ./cmd/core
+	GOOS=linux CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BUILD_PATH)/$(ROUTER_BINARY_NAME) ./cmd/router
+
+docker-build-local: build-web build-linux
+	docker build -f docker/Dockerfile.core -t spine-core:local .
+	docker build -f docker/Dockerfile.router -t spine-router:local .
+
+build-web:
+	cd web && npm ci && npm run build
+
+run-core:
+	go run ./cmd/core
+
+run-router:
+	go run ./cmd/router
+
+run-web:
+	cd web && npm run dev
 
 clean:
 	rm -rf $(BUILD_PATH)
 
 lint:
-	golangci-lint run
+	golangci-lint run --timeout 5m
 
-# Установка тулчейна генерации proto в bin/ — в итоге там только бинарники: protoc и плагины.
-# protoc: из релиза GitHub берётся один bin/protoc (архив — во временном каталоге, удаляется);
-# скачивается, только если в bin/ нет protoc нужной версии. include/ релиза не нужен —
-# стандартные google/protobuf/*.proto лежат в vendor-proto.
-# Плагины: go install с закреплёнными версиями (из кэша модулей — без сети).
 proto-tools:
 	mkdir -p $(LOCAL_BIN)
 	if [ "$$($(PROTOC) --version 2>/dev/null)" != "libprotoc $(PROTOC_VERSION)" ]; then \
@@ -76,7 +99,6 @@ proto-tools-version: proto-tools
 		printf '%-24s %s\n' $$p "$$(go version -m $(LOCAL_BIN)/$$p | awk '$$1=="mod"{print $$3}')"; \
 	done
 
-# Устанавливаем vendor-proto файлы
 refresh-vendor-proto:
 	if [ -z "$(PROTOS_REPO)" ]; then \
 		echo "PROTOS_REPO не задан: vendor-proto/ пришёл с шаблоном и обновляется вместе с ним."; \

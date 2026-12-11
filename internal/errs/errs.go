@@ -20,6 +20,13 @@ const (
 	InvalidRequest    = Err("invalid_request")
 	IncorrectPageSize = Err("incorrect_page_size")
 	IdRequired        = Err("id_required")
+
+	UsernameExists   = Err("username_exists")
+	AliasExists      = Err("alias_exists")
+	PasswordRequired = Err("password_required")
+	PasswordMismatch = Err("password_mismatch")
+	TooManyAttempts  = Err("too_many_attempts")
+	CannotDeleteSelf = Err("cannot_delete_self")
 )
 
 type ErrFull struct {

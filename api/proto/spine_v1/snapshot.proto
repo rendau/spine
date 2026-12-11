@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package spine_v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "/spine_v1";
+
+service SnapshotService {
+  rpc GetVersion(google.protobuf.Empty) returns (SnapshotVersionRep) {
+    option (google.api.http) = {
+      get: "/snapshot/version"
+    };
+  }
+
+  // gRPC-only endpoint for spine-sync-router data plane nodes
+  rpc Get(google.protobuf.Empty) returns (SnapshotGetRep);
+}
+
+message SnapshotVersionRep {
+  int64 version = 1;
+  string hash = 2;
+  string spine_domain = 3;
+  google.protobuf.Timestamp generated_at = 4;
+}
+
+message SnapshotGetRep {
+  int64 version = 1;
+  string hash = 2;
+  google.protobuf.Timestamp generated_at = 3;
+  repeated SnapshotSvcItem services = 4;
+}
+
+message SnapshotSvcItem {
+  int64 id = 1;
+  string alias = 2;
+  string kind = 3;
+  string k8s_namespace = 4;
+  string k8s_service = 5;
+  string upstream_host = 6;
+  int32 http_port = 7;
+  int32 grpc_port = 8;
+  bool tls_enabled = 9;
+  bool enabled = 10;
+}

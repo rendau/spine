@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package spine_v1;
+
+import "google/api/annotations.proto";
+
+option go_package = "/spine_v1";
+
+service MonitoringService {
+  rpc GetTopology(MonitoringTopologyReq) returns (MonitoringTopologyRep) {
+    option (google.api.http) = {
+      get: "/monitoring/topology"
+    };
+  }
+
+  rpc GetSeries(MonitoringSeriesReq) returns (MonitoringSeriesRep) {
+    option (google.api.http) = {
+      get: "/monitoring/series"
+    };
+  }
+}
+
+message MonitoringTopologyReq {
+  optional string window = 1; // "5m" | "15m" | "1h" | "24h"
+}
+
+message MonitoringTopologyRep {
+  bool prometheus_configured = 1;
+  bool prometheus_available = 2;
+  string error_message = 3;
+  string window = 4;
+  MonitoringSummary summary = 5;
+  repeated MonitoringEdge edges = 6;
+}
+
+message MonitoringSummary {
+  double total_rps = 1;
+  double error_rps = 2;
+  double error_rate = 3;
+  double p50_upstream_ms = 4;
+  double p95_upstream_ms = 5;
+  double p99_upstream_ms = 6;
+  double p50_overhead_ms = 7;
+  double p95_overhead_ms = 8;
+  double p99_overhead_ms = 9;
+  double active_requests = 10;
+}
+
+message MonitoringEdge {
+  string caller = 1;
+  string target = 2;
+  string protocol = 3;
+  double rps = 4;
+  double error_rps = 5;
+  double error_rate = 6;
+  double p50_upstream_ms = 7;
+  double p95_upstream_ms = 8;
+  double p99_upstream_ms = 9;
+}
+
+message MonitoringSeriesReq {
+  optional string window = 1;
+  optional string caller = 2;
+  optional string target = 3;
+}
+
+message MonitoringSeriesRep {
+  bool prometheus_available = 1;
+  repeated MonitoringRpsPoint rps_points = 2;
+  repeated MonitoringLatencyPoint latency_points = 3;
+}
+
+message MonitoringRpsPoint {
+  int64 ts_unix = 1;
+  double ok_rps = 2;
+  double err_rps = 3;
+}
+
+message MonitoringLatencyPoint {
+  int64 ts_unix = 1;
+  double p50_upstream_ms = 2;
+  double p95_upstream_ms = 3;
+  double p95_overhead_ms = 4;
+}
