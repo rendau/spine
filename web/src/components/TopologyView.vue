@@ -2092,11 +2092,9 @@ let dragState:
   | null = null
 
 function clientToSvgScale(): number {
-  const svg = svgRef.value
-  if (!svg) return 1
-  const rect = svg.getBoundingClientRect()
-  if (!rect.width) return 1
-  return dagLayout.value.width / rect.width / zoom.value
+  // CTM, а не ширина: при max-height граф вписывается по высоте, и масштаб по ширине неверен.
+  const ctm = svgRef.value?.getScreenCTM()
+  return ctm?.a ? 1 / ctm.a / zoom.value : 1
 }
 
 function onCanvasMouseDown(ev: MouseEvent) {
