@@ -8,9 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/rendau/spine/internal/constant"
@@ -53,25 +57,65 @@ func (e *dialConnectError) Unwrap() error {
 	return e.err
 }
 
-type failoverBody struct {
+const maxReplayBodyBytes = 64 * 1024
+
+type replaySource struct {
+	mu         sync.Mutex
 	rc         io.ReadCloser
-	readBytes  atomic.Bool
-	allowClose atomic.Bool
+	buf        []byte
+	overflowed bool
 }
 
-func (b *failoverBody) Read(p []byte) (int, error) {
-	n, err := b.rc.Read(p)
-	if n > 0 {
-		b.readBytes.Store(true)
+func (s *replaySource) readAt(aborted *atomic.Bool, pos *int, p []byte) (int, error) {
+	if aborted.Load() {
+		return 0, net.ErrClosed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if aborted.Load() {
+		return 0, net.ErrClosed
+	}
+	if !s.overflowed && *pos < len(s.buf) {
+		n := copy(p, s.buf[*pos:])
+		*pos += n
+		return n, nil
+	}
+	n, err := s.rc.Read(p)
+	if n > 0 && !s.overflowed {
+		if len(s.buf)+n <= maxReplayBodyBytes {
+			s.buf = append(s.buf, p[:n]...)
+			*pos = len(s.buf)
+		} else {
+			s.buf = nil
+			s.overflowed = true
+		}
 	}
 	return n, err
 }
 
-func (b *failoverBody) Close() error {
+func (s *replaySource) canReplay() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.overflowed
+}
+
+type attemptBody struct {
+	src        *replaySource
+	pos        int
+	aborted    atomic.Bool
+	allowClose atomic.Bool
+}
+
+func (b *attemptBody) Read(p []byte) (int, error) {
+	return b.src.readAt(&b.aborted, &b.pos, p)
+}
+
+func (b *attemptBody) Close() error {
 	if !b.allowClose.Load() {
 		return nil
 	}
-	return b.rc.Close()
+	return b.src.rc.Close()
 }
 
 type trackingBody struct {
@@ -257,24 +301,60 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	baseTr, scheme := t.pickBaseTransport(meta)
 
 	origBody := req.Body
-	var fb *failoverBody
+	var rs *replaySource
 	if origBody != nil && origBody != http.NoBody {
-		fb = &failoverBody{rc: origBody}
+		rs = &replaySource{rc: origBody}
 	}
 
 	var lastErr error
 	for idx, cand := range candidates {
-		attemptReq := req
-		if idx > 0 {
-			attemptReq = req.Clone(req.Context())
-		}
+		sameCandRetries := 0
+
+	retrySameCandidate:
+		var connReused atomic.Bool
+		var staleIdleClosed atomic.Bool
+		var wroteReqErr atomic.Pointer[error]
+
+		traceCtx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				connReused.Store(info.Reused)
+				staleIdleClosed.Store(false)
+				wroteReqErr.Store(nil)
+				if info.Reused && !meta.isGRPC && !meta.route.route.TlsEnabled && isIdleTCPConnDead(info.Conn) {
+					staleIdleClosed.Store(true)
+					_ = info.Conn.Close()
+				}
+			},
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err != nil {
+					errCopy := info.Err
+					wroteReqErr.Store(&errCopy)
+				}
+			},
+		})
+
+		attemptReq := req.Clone(traceCtx)
 		attemptReq.URL.Scheme = scheme
 		attemptReq.URL.Host = cand.addr
 		if meta.route.route.Kind == constant.SvcKindExternal {
 			attemptReq.Host = cand.addr
 		}
-		if fb != nil {
-			attemptReq.Body = fb
+		var activeAB atomic.Pointer[attemptBody]
+		if rs != nil {
+			firstAB := &attemptBody{src: rs}
+			activeAB.Store(firstAB)
+			attemptReq.Body = firstAB
+			attemptReq.GetBody = func() (io.ReadCloser, error) {
+				if !rs.canReplay() {
+					return nil, errors.New("body exceeded replay buffer")
+				}
+				if prev := activeAB.Load(); prev != nil {
+					prev.aborted.Store(true)
+				}
+				nextAB := &attemptBody{src: rs}
+				activeAB.Store(nextAB)
+				return nextAB, nil
+			}
 		}
 
 		start := time.Now()
@@ -282,8 +362,8 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		meta.upstreamNano.Add(time.Since(start).Nanoseconds())
 
 		if err == nil {
-			if fb != nil {
-				fb.allowClose.Store(true)
+			if cur := activeAB.Load(); cur != nil {
+				cur.allowClose.Store(true)
 			}
 			// Для 101 Switching Protocols (WebSocket / HTTP Upgrade) ReverseProxy требует io.ReadWriteCloser в res.Body.
 			if res.Body != nil && res.StatusCode != http.StatusSwitchingProtocols {
@@ -296,19 +376,38 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			return res, nil
 		}
 
+		if cur := activeAB.Load(); cur != nil {
+			cur.aborted.Store(true)
+		}
 		lastErr = err
 
-		// TCP failover разрешён только при ошибке установки соединения ДО отправки любых байтов тела
-		// и пока клиентский контекст не отменён.
 		if req.Context().Err() != nil {
 			break
 		}
-		if fb != nil && fb.readBytes.Load() {
+		if rs != nil && !rs.canReplay() {
 			break
 		}
 		if _, isDialErr := errors.AsType[*dialConnectError](err); isDialErr {
 			if cand.isPodIP {
 				t.quarantine.Mark(cand.addr)
+			}
+			continue
+		}
+
+		// Если из пула досталось уже закрытое апстримом idle keep-alive соединение (FIN/RST до или во время записи запроса),
+		// либо оборвалось соединение на идемпотентном запросе (GET/HEAD/... или с Idempotency-Key) до получения заголовков ответа —
+		// переключаемся на живой под (а для протухшего сокета из пула на последнем кандидате — переоткрываем соединение).
+		wErrPtr := wroteReqErr.Load()
+		deadReusedConn := staleIdleClosed.Load() ||
+			isCannotRewindErr(err) ||
+			(connReused.Load() && isServerClosedIdleErr(err)) ||
+			(connReused.Load() && isWriteOpDeadConnErr(err)) ||
+			(connReused.Load() && wErrPtr != nil && isDeadConnWriteErr(*wErrPtr))
+		idempotentConnBreak := isIdempotentHTTP(req) && isBrokenKeepAliveErr(err)
+		if deadReusedConn || idempotentConnBreak {
+			if (deadReusedConn || connReused.Load()) && idx == len(candidates)-1 && sameCandRetries < 2 {
+				sameCandRetries++
+				goto retrySameCandidate
 			}
 			continue
 		}
@@ -319,6 +418,41 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		_ = origBody.Close()
 	}
 	return nil, lastErr
+}
+
+func isIdempotentHTTP(r *http.Request) bool {
+	switch r.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	return r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-Idempotency-Key") != ""
+}
+
+func isDeadConnWriteErr(err error) bool {
+	return errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED)
+}
+
+func isWriteOpDeadConnErr(err error) bool {
+	opErr, ok := errors.AsType[*net.OpError](err)
+	return ok && opErr.Op == "write" && isDeadConnWriteErr(opErr.Err)
+}
+
+func isCannotRewindErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "cannot rewind body after connection loss")
+}
+
+func isServerClosedIdleErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "server closed idle connection")
+}
+
+func isBrokenKeepAliveErr(err error) bool {
+	return isDeadConnWriteErr(err) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		isServerClosedIdleErr(err)
 }
 
 func joinHostPortSafe(host, port string) string {

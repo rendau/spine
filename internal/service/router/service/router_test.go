@@ -896,3 +896,95 @@ func TestRouter_EdgeGatewayIntegration_XForwardedAndWebSocketUpgrade(t *testing.
 		}) == 1
 	}, 2*time.Second, 20*time.Millisecond)
 }
+
+func TestRouter_StaleKeepAliveFailoverOnStreamingPost(t *testing.T) {
+	lis1, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	_, portStr, err := net.SplitHostPort(lis1.Addr().String())
+	require.NoError(t, err)
+
+	lis2, err := net.Listen("tcp6", "[::1]:"+portStr)
+	if err != nil {
+		_ = lis1.Close()
+		t.Skipf("ipv6 loopback [::1] on same port unavailable: %v", err)
+	}
+	portNum, _ := strconv.Atoi(portStr)
+
+	newEchoSrv := func(tag string) *http.Server {
+		return &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(append([]byte(tag+":"), b...))
+			}),
+		}
+	}
+	srv1 := newEchoSrv("pod1")
+	srv2 := newEchoSrv("pod2")
+	go func() { _ = srv1.Serve(lis1) }()
+	go func() { _ = srv2.Serve(lis2) }()
+	defer srv1.Close()
+	defer srv2.Close()
+
+	disc := newFakeDiscovery()
+	disc.SetPods("prod", "checkout", []string{"127.0.0.1", "::1"})
+
+	rtr, err := routerSvc.New(routerSvc.Config{
+		ProxyAddr:         "127.0.0.1:0",
+		SpineDomain:       "spine.dev.local",
+		SnapshotCachePath: filepath.Join(t.TempDir(), "snap.json"),
+		QuarantineTTL:     10 * time.Second,
+	}, disc, prometheus.NewRegistry())
+	require.NoError(t, err)
+	require.NoError(t, rtr.ApplySnapshot(&snapshotModel.Snapshot{
+		Version: 1,
+		Hash:    "ka1",
+		Services: []snapshotModel.ServiceRoute{
+			{
+				Id:           1,
+				Alias:        "checkout",
+				Kind:         constant.SvcKindK8s,
+				K8sNamespace: "prod",
+				K8sService:   "checkout",
+				HttpPort:     int32(portNum),
+				Enabled:      true,
+			},
+		},
+	}, false))
+	require.NoError(t, rtr.Start())
+	defer func() { _ = rtr.Stop(5 * time.Second) }()
+
+	hc := newTestHTTPClient()
+
+	// 1. Прогреваем пул keep-alive соединений роутера к обоим подам
+	for i := range 6 {
+		payload := fmt.Appendf(nil, "warm-%d", i)
+		req, rErr := http.NewRequest(http.MethodPost, "http://"+rtr.ProxyAddr()+"/orders", io.NopCloser(&pureStreamReader{data: payload}))
+		require.NoError(t, rErr)
+		req.Host = "checkout.spine.dev.local"
+		resp, dErr := hc.Do(req)
+		require.NoError(t, dErr)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+
+	// 2. Штатно закрываем pod1 (Shutdown закрывает его idle keep-alive сокеты с FIN, пока pod1 ещё числится в discovery)
+	shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	require.NoError(t, srv1.Shutdown(shCtx))
+	cancel()
+
+	// 3. Немедленно шлём неидемпотентные потоковые POST-запросы без GetBody: ни один не должен упасть в 502!
+	for i := range 10 {
+		payload := fmt.Appendf(nil, `{"order":%d}`, i)
+		req, rErr := http.NewRequest(http.MethodPost, "http://"+rtr.ProxyAddr()+"/orders", io.NopCloser(&pureStreamReader{data: payload}))
+		require.NoError(t, rErr)
+		req.Host = "checkout.spine.dev.local"
+		resp, dErr := hc.Do(req)
+		require.NoError(t, dErr)
+		got, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "pod2:"+string(payload), string(got))
+	}
+}

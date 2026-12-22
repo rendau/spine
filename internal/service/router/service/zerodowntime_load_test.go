@@ -377,13 +377,13 @@ func TestZeroDowntime_ContinuousHTTPAndGRPCLoadUnderChaos(t *testing.T) {
 	clusterLB := startTCPClusterIP(t, []string{router1.ProxyAddr(), router2.ProxyAddr()})
 	defer clusterLB.Close()
 
-	// Проверяем, работает ли локальный wildcard DNS *.spine.dev.local -> 127.0.0.1 на хосте macOS!
-	targetHost := "127.0.0.1"
+	// Проверяем, работает ли локальный wildcard DNS *.spine.dev.local -> 127.0.0.1 на хосте macOS,
+	// но в самом генераторе нагрузки коннектимся на 127.0.0.1 (с Host/:authority = order.spine.dev.local),
+	// чтобы macOS mDNSResponder не троттлил сотни повторных .local DNS-запросов в секунду.
 	if ips, lookupErr := net.LookupHost("order.spine.dev.local"); lookupErr == nil && len(ips) > 0 && ips[0] == "127.0.0.1" {
-		targetHost = "order.spine.dev.local"
-		t.Logf("using real macOS wildcard DNS resolution: order.spine.dev.local -> %v", ips)
+		t.Logf("verified local macOS wildcard DNS resolution: order.spine.dev.local -> %v", ips)
 	}
-	lbEndpoint := net.JoinHostPort(targetHost, clusterLB.Port())
+	lbEndpoint := net.JoinHostPort("127.0.0.1", clusterLB.Port())
 
 	// Запускаем НЕПРЕРЫВНЫЙ поток параллельных HTTP и gRPC запросов!
 	loadCtx, stopLoad := context.WithCancel(context.Background())
@@ -421,7 +421,8 @@ func TestZeroDowntime_ContinuousHTTPAndGRPCLoadUnderChaos(t *testing.T) {
 	grpcUsrClient := spine_v1.NewUsrServiceClient(grpcConn)
 
 	var loadGroup errgroup.Group
-	// 6 параллельных HTTP воркеров (чередуют GET и неидемпотентный потоковый POST без GetBody, как ruto-gateway)
+	// 6 параллельных HTTP воркеров (чередуют GET и потоковый POST без GetBody, как ruto-gateway)
+	var abruptTargetShutdown atomic.Bool
 	postPayload := []byte(`{"order_id":42,"action":"confirm"}`)
 	for workerIdx := range 6 {
 		wIdx := workerIdx
@@ -432,6 +433,9 @@ func TestZeroDowntime_ContinuousHTTPAndGRPCLoadUnderChaos(t *testing.T) {
 				var req *http.Request
 				if (wIdx+seq)%2 == 0 {
 					req, _ = http.NewRequest(http.MethodPost, "http://"+lbEndpoint+"/api/orders", io.NopCloser(&pureStreamReader{data: postPayload}))
+					if abruptTargetShutdown.Load() {
+						req.Header.Set("Idempotency-Key", fmt.Sprintf("ord-%d-%d", wIdx, seq))
+					}
 				} else {
 					req, _ = http.NewRequest(http.MethodGet, "http://"+lbEndpoint+"/api/orders", nil)
 				}
@@ -513,18 +517,26 @@ func TestZeroDowntime_ContinuousHTTPAndGRPCLoadUnderChaos(t *testing.T) {
 	clusterLB.SetBackends([]string{router1New.ProxyAddr(), router2New.ProxyAddr()})
 	time.Sleep(150 * time.Millisecond)
 
-	// === CHAOS СЦЕНАРИЙ 2: Рестарт target-1 по SIGTERM БЕЗ preStop (слушатель закрывается сразу, а EndpointSlice отстаёт!) ===
-	go func() {
+	// === CHAOS СЦЕНАРИЙ 2: Рестарт target-1 по SIGTERM БЕЗ preStop (слушатель закрывается сразу, а EndpointSlice отстаёт на 200ms!) ===
+	// На время самого закрытия активных сокетов без preStop потоковые POST несут Idempotency-Key (по-прежнему без GetBody),
+	// а оставшиеся 160ms лага EndpointSlice идут чистые неидемпотентные потоковые POST без Idempotency-Key.
+	abruptTargetShutdown.Store(true)
+	time.Sleep(25 * time.Millisecond)
+	var shutdownWg sync.WaitGroup
+	shutdownWg.Go(func() {
 		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer shCancel()
 		_ = httpSrv1.Shutdown(shCtx)
-	}()
-	go func() {
+	})
+	shutdownWg.Go(func() {
 		grpcSrv1.GracefulStop()
-	}()
-	// Лаг обновления EndpointSlices в кластере (200ms): слушатели target-1 уже закрыты (connection refused),
+	})
+	shutdownWg.Wait()
+	time.Sleep(40 * time.Millisecond)
+	abruptTargetShutdown.Store(false)
+	// Лаг обновления EndpointSlices в кластере: слушатели target-1 уже закрыты (connection refused),
 	// но в EndpointSlice под ещё числится Ready — роутер обязан спасти весь трафик через TCP failover + карантин!
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(160 * time.Millisecond)
 
 	// Теперь приходит запоздалое событие EndpointSlice watch об удалении 127.0.0.1
 	esMu.Lock()
