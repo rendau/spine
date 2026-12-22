@@ -89,6 +89,7 @@ const tooltip = reactive<{
   title: string
   subtitle: string
   protocol: string
+  badgeClass: string
   lines: Array<{ label: string; value: string; tone?: string }>
   hint: string
 }>({
@@ -99,6 +100,7 @@ const tooltip = reactive<{
   title: '',
   subtitle: '',
   protocol: '',
+  badgeClass: 'badge-blue',
   lines: [],
   hint: '',
 })
@@ -536,22 +538,49 @@ function formatTs(unixSec: number): string {
 
 // ── Цветовая семантика ──────────────────────────────────
 
+const PROTO_HTTP_COLOR = '#38bdf8'
+const PROTO_HTTP_PULSE = '#bae6fd'
+const PROTO_GRPC_COLOR = '#e879f9'
+const PROTO_GRPC_PULSE = '#f5d0fe'
+
+function protoBadgeClass(protocol: string): string {
+  return protocol.toLowerCase() === 'grpc' ? 'badge-grpc' : 'badge-http'
+}
+
 function latencyColor(p95Ms: number): string {
   if (p95Ms >= 1000) return '#ef4444'
   if (p95Ms >= 250) return '#f59e0b'
   return '#10b981'
 }
 
-function resolveEdgeColor(e: MonitoringEdge): string {
+function resolveEdgePalette(e: MonitoringEdge): {
+  color: string
+  pulseColor: string
+  protoColor: string
+} {
+  const isGrpc = e.protocol === 'grpc'
+  const protoColor = isGrpc ? PROTO_GRPC_COLOR : PROTO_HTTP_COLOR
+  const protoPulse = isGrpc ? PROTO_GRPC_PULSE : PROTO_HTTP_PULSE
+
   if (colorMode.value === 'protocol') {
-    return e.protocol === 'grpc' ? '#8b5cf6' : '#3b82f6'
+    return { color: protoColor, pulseColor: protoPulse, protoColor }
   }
   if (colorMode.value === 'latency') {
-    return latencyColor(e.p95_upstream_ms)
+    if (e.p95_upstream_ms >= 1000) {
+      return { color: '#ef4444', pulseColor: '#fecaca', protoColor }
+    }
+    if (e.p95_upstream_ms >= 250) {
+      return { color: '#f59e0b', pulseColor: '#fde68a', protoColor }
+    }
+    return { color: '#10b981', pulseColor: '#a7f3d0', protoColor }
   }
-  if (e.error_rate >= 0.05) return '#ef4444'
-  if (e.error_rate >= 0.01 || e.p95_upstream_ms >= 1000) return '#f59e0b'
-  return e.protocol === 'grpc' ? '#8b5cf6' : '#3b82f6'
+  if (e.error_rate >= 0.05) {
+    return { color: '#ef4444', pulseColor: '#fecaca', protoColor }
+  }
+  if (e.error_rate >= 0.01 || e.p95_upstream_ms >= 1000) {
+    return { color: '#f59e0b', pulseColor: '#fde68a', protoColor }
+  }
+  return { color: protoColor, pulseColor: protoPulse, protoColor }
 }
 
 // ── Раскладки графа и динамическая 4-сторонняя трассировка дуг ──────
@@ -602,6 +631,9 @@ interface DagEdgeView {
   key: string
   pairKey: string
   edge: MonitoringEdge
+  isGrpc: boolean
+  protoTag: string
+  protoColor: string
   srcSide: PortSide
   dstSide: PortSide
   path: string
@@ -609,9 +641,15 @@ interface DagEdgeView {
   labelY: number
   labelW: number
   labelText: string
+  errText: string
+  errColor: string
   showLabel: boolean
   strokeW: number
+  pulseW: number
+  baseDash: string
+  flowDash: string
   color: string
+  pulseColor: string
   flowDur: string
   isBackEdge: boolean
   targetDotX: number
@@ -787,13 +825,51 @@ function chooseBestPortSides(
   return { srcSide: bestSrc, dstSide: bestDst, isSameSideArc: bestSameArc }
 }
 
-function buildArrowPolygon(tipX: number, tipY: number, dstSide: PortSide): string {
+function buildEdgeArrow(
+  tipX: number,
+  tipY: number,
+  fromX: number,
+  fromY: number,
+  dstSide: PortSide,
+  strokeW: number,
+): { points: string; endX: number; endY: number } {
   const n = portNormal(dstSide)
-  const baseX = tipX + n.nx * 7
-  const baseY = tipY + n.ny * 7
-  const px = -n.ny * 3.9
-  const py = n.nx * 3.9
-  return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + px).toFixed(1)},${(baseY + py).toFixed(1)} ${(baseX - px).toFixed(1)},${(baseY - py).toFixed(1)}`
+  const inX = -n.nx
+  const inY = -n.ny
+  const tangX = -n.ny
+  const tangY = n.nx
+
+  let dx = inX
+  let dy = inY
+  const rawDx = tipX - fromX
+  const rawDy = tipY - fromY
+  const rawLen = Math.hypot(rawDx, rawDy)
+  if (rawLen > 0.5) {
+    const ux = rawDx / rawLen
+    const uy = rawDy / rawLen
+    const along = Math.max(0.5, ux * inX + uy * inY)
+    const lat = ux * tangX + uy * tangY
+    const clampedLat = Math.max(-along * 0.52, Math.min(along * 0.52, lat))
+    const wx = inX * along + tangX * clampedLat
+    const wy = inY * along + tangY * clampedLat
+    const wLen = Math.max(0.001, Math.hypot(wx, wy))
+    dx = wx / wLen
+    dy = wy / wLen
+  }
+
+  const arrowLen = 6.2 + strokeW * 1.15
+  const arrowHalfW = 3.2 + strokeW * 0.72
+  const baseX = tipX - dx * arrowLen
+  const baseY = tipY - dy * arrowLen
+  const px = -dy * arrowHalfW
+  const py = dx * arrowHalfW
+
+  // Конец линии уводим внутрь тела стрелки, чтобы круглая шапка stroke-linecap не выступала наружу
+  const endX = tipX - dx * (arrowLen * 0.76)
+  const endY = tipY - dy * (arrowLen * 0.76)
+
+  const points = `${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + px).toFixed(1)},${(baseY + py).toFixed(1)} ${(baseX - px).toFixed(1)},${(baseY - py).toFixed(1)}`
+  return { points, endX, endY }
 }
 
 function isProblemEdge(e: MonitoringEdge): boolean {
@@ -1205,6 +1281,60 @@ const dagLayout = computed(() => {
     )
     if (valid.length === 0) return []
 
+    interface EdgeLaneMeta {
+      count: number
+      idx: number
+      laneSign: number
+      bendX: number
+      bendY: number
+    }
+    const laneMetaByEdge = new Map<string, EdgeLaneMeta>()
+    const selfSeenByNode = new Map<string, number>()
+    const pairGroups = new Map<string, MonitoringEdge[]>()
+
+    for (const e of valid) {
+      if (e.caller === e.target) continue
+      const uk = e.caller < e.target ? `${e.caller}\0${e.target}` : `${e.target}\0${e.caller}`
+      if (!pairGroups.has(uk)) pairGroups.set(uk, [])
+      pairGroups.get(uk)!.push(e)
+    }
+
+    for (const [uk, group] of pairGroups.entries()) {
+      const sep = uk.indexOf('\0')
+      const uName = uk.slice(0, sep)
+      const vName = uk.slice(sep + 1)
+      const uNode = nodeByName.get(uName)!
+      const vNode = nodeByName.get(vName)!
+
+      group.sort((a, b) => {
+        if (a.caller !== b.caller) return a.caller.localeCompare(b.caller)
+        if (a.protocol !== b.protocol) {
+          if (a.protocol === 'http') return -1
+          if (b.protocol === 'http') return 1
+          return a.protocol.localeCompare(b.protocol)
+        }
+        return 0
+      })
+
+      const dux = vNode.x + vNode.w / 2 - (uNode.x + uNode.w / 2)
+      const duy = vNode.y + vNode.h / 2 - (uNode.y + uNode.h / 2)
+      const duLen = Math.max(1, Math.hypot(dux, duy))
+      const canonPerpX = -duy / duLen
+      const canonPerpY = dux / duLen
+      const bendStep = group.length >= 3 ? 22 : 26
+
+      group.forEach((ge, idx) => {
+        const laneSign = group.length > 1 ? idx - (group.length - 1) / 2 : 0
+        laneMetaByEdge.set(edgeKeyOf(ge.caller, ge.target, ge.protocol), {
+          count: group.length,
+          idx,
+          laneSign,
+          bendX: canonPerpX * laneSign * bendStep,
+          bendY: canonPerpY * laneSign * bendStep,
+        })
+      })
+    }
+
     // 1. Выбираем оптимальные грани подключения (right / left / bottom / top) для каждой связи
     interface ChosenSides {
       srcSide: PortSide
@@ -1242,6 +1372,12 @@ const dagLayout = computed(() => {
         continue
       }
 
+      const lane = laneMetaByEdge.get(ek) || { count: 1, idx: 0, laneSign: 0, bendX: 0, bendY: 0 }
+      const srcCx = src.x + src.w / 2
+      const srcCy = src.y + src.h / 2
+      const dstCx = dst.x + dst.w / 2
+      const dstCy = dst.y + dst.h / 2
+
       const offSrc = nodeOffsets[e.caller]
       const offDst = nodeOffsets[e.target]
       const manuallyMoved =
@@ -1259,14 +1395,14 @@ const dagLayout = computed(() => {
         addFaceSlot(src.name, 'right', {
           ek,
           role: 'src',
-          oppX: wps[0]!.x,
-          oppY: wps[0]!.y,
+          oppX: wps[0]!.x + lane.bendX * 0.6,
+          oppY: wps[0]!.y + lane.bendY * 0.8,
         })
         addFaceSlot(dst.name, 'left', {
           ek,
           role: 'dst',
-          oppX: wps[wps.length - 1]!.x,
-          oppY: wps[wps.length - 1]!.y,
+          oppX: wps[wps.length - 1]!.x + lane.bendX * 0.6,
+          oppY: wps[wps.length - 1]!.y + lane.bendY * 0.8,
         })
       } else {
         const chosen = chooseBestPortSides(src, dst, allNodes)
@@ -1276,18 +1412,36 @@ const dagLayout = computed(() => {
           isSameSideArc: chosen.isSameSideArc,
           waypoints: null,
         })
-        addFaceSlot(src.name, chosen.srcSide, {
-          ek,
-          role: 'src',
-          oppX: dst.x + dst.w / 2,
-          oppY: dst.y + dst.h / 2,
-        })
-        addFaceSlot(dst.name, chosen.dstSide, {
-          ek,
-          role: 'dst',
-          oppX: src.x + src.w / 2,
-          oppY: src.y + src.h / 2,
-        })
+        if (chosen.isSameSideArc && lane.count > 1) {
+          const pairMidX = (srcCx + dstCx) / 2
+          const srcDir = srcCx <= pairMidX ? -1 : 1
+          const dstDir = dstCx >= pairMidX ? 1 : -1
+          addFaceSlot(src.name, chosen.srcSide, {
+            ek,
+            role: 'src',
+            oppX: pairMidX + srcDir * lane.idx * 42,
+            oppY: dstCy,
+          })
+          addFaceSlot(dst.name, chosen.dstSide, {
+            ek,
+            role: 'dst',
+            oppX: pairMidX + dstDir * lane.idx * 42,
+            oppY: srcCy,
+          })
+        } else {
+          addFaceSlot(src.name, chosen.srcSide, {
+            ek,
+            role: 'src',
+            oppX: dstCx + lane.bendX * 1.6,
+            oppY: dstCy + lane.bendY * 1.6,
+          })
+          addFaceSlot(dst.name, chosen.dstSide, {
+            ek,
+            role: 'dst',
+            oppX: srcCx + lane.bendX * 1.6,
+            oppY: srcCy + lane.bendY * 1.6,
+          })
+        }
       }
     }
 
@@ -1309,8 +1463,8 @@ const dagLayout = computed(() => {
         return a.oppX - b.oppX || a.oppY - b.oppY || a.ek.localeCompare(b.ek)
       })
 
-      const maxSpan = isVerticalFace ? Math.max(12, node.h - 22) : Math.max(24, node.w - 40)
-      const step = isVerticalFace ? 7.5 : 15
+      const maxSpan = isVerticalFace ? Math.max(14, node.h - 18) : Math.max(28, node.w - 36)
+      const step = isVerticalFace ? 10.5 : 18
       const span = Math.min(maxSpan, (list.length - 1) * step)
 
       list.forEach((slot, i) => {
@@ -1320,16 +1474,16 @@ const dagLayout = computed(() => {
       })
     }
 
-    // Считаем параллельные и встречные рёбра между одной неупорядоченной парой узлов
-    const unordCounts = new Map<string, number>()
-    for (const e of valid) {
-      const uk = e.caller < e.target ? `${e.caller}\0${e.target}` : `${e.target}\0${e.caller}`
-      unordCounts.set(uk, (unordCounts.get(uk) || 0) + 1)
-    }
-    const unordSeen = new Map<string, number>()
+    // Логарифмическая шкала толщины с опорными якорями, чтобы редкий шум оставался тонким,
+    // а разница между слабым, рабочим и магистральным потоками читалась сразу
+    const valLogRpm = (rpm: number) => Math.log10(Math.max(rpm, 0.02) / 0.02)
+    const posRpms = valid.filter((e) => e.rps > 0).map((e) => e.rps * 60)
+    const minPosRpm = posRpms.length > 0 ? Math.min(...posRpms) : 0.2
+    const maxPosRpm = posRpms.length > 0 ? Math.max(...posRpms) : 600
+    const lowLog = valLogRpm(Math.min(minPosRpm, 0.2))
+    const highLog = valLogRpm(Math.max(maxPosRpm, 600))
+    const logSpan = Math.max(0.8, highLog - lowLog)
 
-    const maxRps = Math.max(...valid.map((e) => e.rps), 0.0001)
-    const logMax = Math.log1p(maxRps * 3600)
     const rpsSorted = [...valid].map((e) => e.rps).sort((a, b) => b - a)
     const autoTopIdx = valid.length > 32 ? 7 : 11
     const autoRpsCutoff = valid.length > 14 ? (rpsSorted[autoTopIdx] ?? 0) : 0
@@ -1337,15 +1491,39 @@ const dagLayout = computed(() => {
     const links: DagEdgeView[] = valid.map((e) => {
       const ek = edgeKeyOf(e.caller, e.target, e.protocol)
       const pk = pairKeyOf(e.caller, e.target)
-      const uk = e.caller < e.target ? `${e.caller}\0${e.target}` : `${e.target}\0${e.caller}`
-      const countInPair = unordCounts.get(uk) || 1
-      const idxInPair = unordSeen.get(uk) || 0
-      unordSeen.set(uk, idxInPair + 1)
+      const lane = laneMetaByEdge.get(ek) || { count: 1, idx: 0, laneSign: 0, bendX: 0, bendY: 0 }
+
+      const rpm = Math.max(0, e.rps * 60)
+      const rawT = e.rps <= 0 ? 0 : Math.min(1, Math.max(0, (valLogRpm(rpm) - lowLog) / logSpan))
+      const normWeight = Math.pow(rawT, 1.12)
+      const strokeW = Number((1.25 + normWeight * 4.55).toFixed(2))
+      const pulseW = Number(Math.max(1.05, strokeW * 0.62).toFixed(2))
+      const flowDur = `${Math.max(0.76, 2.8 - normWeight * 1.85).toFixed(2)}s`
+
+      const isGrpc = e.protocol === 'grpc'
+      let baseDash = ''
+      let flowDash = ''
+      if (isGrpc) {
+        // Шаг штриха кратен делителям 72 (12, 18, 24), чтобы бегущий импульс (-72 в @keyframes)
+        // ложился точно в фазу штрихов без рывков и без слипания от stroke-linecap="round"
+        if (strokeW < 2.2) {
+          baseDash = '5.5 6.5'
+          flowDash = '5.5 30.5'
+        } else if (strokeW < 3.8) {
+          baseDash = '8 10'
+          flowDash = '8 28'
+        } else {
+          baseDash = '10.5 13.5'
+          flowDash = '10.5 61.5'
+        }
+      } else {
+        const pDash = Number((5 + strokeW * 1.1).toFixed(1))
+        flowDash = `${pDash} ${(36 - pDash).toFixed(1)}`
+      }
 
       const src = nodeByName.get(e.caller)!
       const dst = nodeByName.get(e.target)!
       const dec = sideDecision.get(ek)!
-      const multiBend = countInPair > 1 ? (idxInPair - (countInPair - 1) / 2) * 24 : 0
 
       let path = ''
       let labelX = 0
@@ -1353,14 +1531,21 @@ const dagLayout = computed(() => {
       let tipX = 0
       let tipY = 0
       let isBack = false
+      let arrowPoints = ''
 
       if (e.caller === e.target) {
-        const x1 = src.x + src.w - 30
-        const x2 = src.x + 30
-        const loopY = src.y - 44
+        const selfIdx = selfSeenByNode.get(e.caller) || 0
+        selfSeenByNode.set(e.caller, selfIdx + 1)
+        const x1 = src.x + src.w - 30 - selfIdx * 11
+        const x2 = src.x + 30 + selfIdx * 11
+        const loopY = src.y - 44 - selfIdx * 19
         tipX = x2
         tipY = src.y
-        path = `M ${x1.toFixed(1)} ${src.y.toFixed(1)} C ${(x1 + 28).toFixed(1)} ${loopY.toFixed(1)}, ${(x2 - 28).toFixed(1)} ${loopY.toFixed(1)}, ${x2.toFixed(1)} ${(src.y - 2.5).toFixed(1)}`
+        const c1x = x1 + 28
+        const c2x = x2 - 28
+        const arrow = buildEdgeArrow(tipX, tipY, c2x, loopY, 'top', strokeW)
+        arrowPoints = arrow.points
+        path = `M ${x1.toFixed(1)} ${src.y.toFixed(1)} C ${c1x.toFixed(1)} ${loopY.toFixed(1)}, ${c2x.toFixed(1)} ${loopY.toFixed(1)}, ${arrow.endX.toFixed(1)} ${arrow.endY.toFixed(1)}`
         labelX = src.x + src.w / 2
         labelY = loopY + 8
         isBack = true
@@ -1369,18 +1554,26 @@ const dagLayout = computed(() => {
         const p2 = portAnchor(dst, 'left', dstOffsetMap.get(ek) || 0)
         tipX = p2.x
         tipY = p2.y
-        const endLine = { x: p2.x - 3, y: p2.y }
-        const pts = [p1, ...dec.waypoints, endLine]
+        const shiftedWps = dec.waypoints.map((w) => ({
+          x: w.x,
+          y: w.y + lane.bendY * 0.45,
+        }))
+        const lastWp = shiftedWps[shiftedWps.length - 1]!
+        const rawC2x = tipX - (tipX - lastWp.x) * 0.46
+        const arrow = buildEdgeArrow(tipX, tipY, rawC2x, tipY, 'left', strokeW)
+        arrowPoints = arrow.points
+
+        const pts = [p1, ...shiftedWps, { x: arrow.endX, y: arrow.endY }]
         let d = `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)}`
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i]!
           const b = pts[i + 1]!
           const dx = (b.x - a.x) * 0.46
-          d += ` C ${(a.x + dx).toFixed(1)} ${(a.y + multiBend * 0.4).toFixed(1)}, ${(b.x - dx).toFixed(1)} ${(b.y + multiBend * 0.4).toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
+          d += ` C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
         }
         path = d
-        const midWp = dec.waypoints[Math.floor(dec.waypoints.length / 2)]!
-        labelX = midWp.x
+        const midWp = shiftedWps[Math.floor(shiftedWps.length / 2)]!
+        labelX = midWp.x + lane.laneSign * 16
         labelY = midWp.y
       } else {
         const p1 = portAnchor(src, dec.srcSide, srcOffsetMap.get(ek) || 0)
@@ -1390,12 +1583,8 @@ const dagLayout = computed(() => {
         tipX = p2.x
         tipY = p2.y
 
-        // Отступаем 3px по внешней нормали, чтобы линия заканчивалась ровно в основании стрелки
-        const endX = p2.x + n2.nx * 3
-        const endY = p2.y + n2.ny * 3
-        const vx = endX - p1.x
-        const vy = endY - p1.y
-        const dist = Math.max(1, Math.hypot(vx, vy))
+        const vx = tipX - p1.x
+        const vy = tipY - p1.y
 
         let cx1 = 0
         let cy1 = 0
@@ -1404,14 +1593,14 @@ const dagLayout = computed(() => {
 
         if (dec.isSameSideArc) {
           isBack = true
-          const dir = dec.srcSide === 'bottom' ? 1 : -1
+          const arcOffset = 52 + lane.idx * 20
           const arcY =
             dec.srcSide === 'bottom'
-              ? Math.max(p1.y, endY) + 56 + Math.abs(multiBend)
-              : Math.min(p1.y, endY) - 56 - Math.abs(multiBend)
-          cx1 = p1.x + dir * 6
+              ? Math.max(p1.y, tipY) + arcOffset
+              : Math.min(p1.y, tipY) - arcOffset
+          cx1 = p1.x
           cy1 = arcY
-          cx2 = endX - dir * 6
+          cx2 = tipX
           cy2 = arcY
         } else {
           let cLen1 = 44
@@ -1426,33 +1615,37 @@ const dagLayout = computed(() => {
             cLen1 = Math.min(155, Math.max(38, Math.abs(n1.nx !== 0 ? vx : vy) * 0.55))
             cLen2 = Math.min(155, Math.max(38, Math.abs(n2.nx !== 0 ? vx : vy) * 0.55))
           }
-          const perpX = -vy / dist
-          const perpY = vx / dist
-          cx1 = p1.x + n1.nx * cLen1 + perpX * multiBend
-          cy1 = p1.y + n1.ny * cLen1 + perpY * multiBend
-          cx2 = endX + n2.nx * cLen2 + perpX * multiBend
-          cy2 = endY + n2.ny * cLen2 + perpY * multiBend
+          cx1 = p1.x + n1.nx * cLen1 + lane.bendX
+          cy1 = p1.y + n1.ny * cLen1 + lane.bendY
+          cx2 = tipX + n2.nx * cLen2 + lane.bendX
+          cy2 = tipY + n2.ny * cLen2 + lane.bendY
         }
 
-        path = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${endX.toFixed(1)} ${endY.toFixed(1)}`
+        const arrow = buildEdgeArrow(tipX, tipY, cx2, cy2, dec.dstSide, strokeW)
+        arrowPoints = arrow.points
+        path = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${arrow.endX.toFixed(1)} ${arrow.endY.toFixed(1)}`
 
         let t = 0.5
-        if (countInPair > 1) {
-          t = idxInPair % 2 === 0 ? 0.42 : 0.58
+        if (lane.count > 1) {
+          t = Math.min(0.66, Math.max(0.34, 0.5 + lane.laneSign * 0.14))
         } else if (Math.abs(vy) > 80) {
-          t = p1.y < endY ? 0.44 : 0.56
+          t = p1.y < tipY ? 0.44 : 0.56
         }
-        labelX = cubicAt(p1.x, cx1, cx2, endX, t)
-        labelY = cubicAt(p1.y, cy1, cy2, endY, t)
+        labelX = cubicAt(p1.x, cx1, cx2, arrow.endX, t)
+        labelY = cubicAt(p1.y, cy1, cy2, arrow.endY, t)
       }
 
-      const normWeight = logMax > 0 ? Math.log1p(e.rps * 3600) / logMax : 0.3
-      const strokeW = Number((1.7 + normWeight * 3.6).toFixed(2))
-      const flowDur = `${Math.max(0.75, 2.7 - normWeight * 1.75).toFixed(2)}s`
-
+      const palette = resolveEdgePalette(e)
+      const protoTag = isGrpc ? 'gRPC' : 'HTTP'
       const latPart = e.p95_upstream_ms > 0 ? ` · ${fmtMs(e.p95_upstream_ms, true)}` : ''
       const labelText = `${fmtRate(e.rps, true)}${latPart}`
-      const labelW = Math.max(Math.round(labelText.length * 6.5 + 18), 78)
+      const errText =
+        e.error_rate >= 0.01
+          ? `${(e.error_rate * 100).toFixed(e.error_rate >= 0.1 ? 0 : 1)}%`
+          : ''
+      const errColor = e.error_rate >= 0.05 ? '#f87171' : '#fbbf24'
+      const totalChars = labelText.length + (errText ? errText.length + 3 : 0)
+      const labelW = Math.max(84, 50 + Math.ceil(totalChars * 6.55))
 
       const important =
         forceShowLabels ||
@@ -1465,6 +1658,9 @@ const dagLayout = computed(() => {
         key: ek,
         pairKey: pk,
         edge: e,
+        isGrpc,
+        protoTag,
+        protoColor: palette.protoColor,
         srcSide: dec.srcSide,
         dstSide: dec.dstSide,
         path,
@@ -1472,14 +1668,20 @@ const dagLayout = computed(() => {
         labelY,
         labelW,
         labelText,
+        errText,
+        errColor,
         showLabel,
         strokeW,
-        color: resolveEdgeColor(e),
+        pulseW,
+        baseDash,
+        flowDash,
+        color: palette.color,
+        pulseColor: palette.pulseColor,
         flowDur,
         isBackEdge: isBack,
         targetDotX: tipX,
         targetDotY: tipY,
-        arrowPoints: buildArrowPolygon(tipX, tipY, dec.dstSide),
+        arrowPoints,
       }
     })
 
@@ -1488,19 +1690,19 @@ const dagLayout = computed(() => {
       for (const nd of allNodes) {
         if (
           Math.abs(lnk.labelX - (nd.x + nd.w / 2)) < (lnk.labelW + nd.w) / 2 + 4 &&
-          Math.abs(lnk.labelY - (nd.y + nd.h / 2)) < nd.h / 2 + 12
+          Math.abs(lnk.labelY - (nd.y + nd.h / 2)) < nd.h / 2 + 13
         ) {
-          const toTop = Math.abs(lnk.labelY - (nd.y - 13))
-          const toBot = Math.abs(nd.y + nd.h + 13 - lnk.labelY)
+          const toTop = Math.abs(lnk.labelY - (nd.y - 14))
+          const toBot = Math.abs(nd.y + nd.h + 14 - lnk.labelY)
           lnk.labelY =
             toTop <= toBot
-              ? Math.max(headerH + 12, nd.y - 13)
-              : Math.min(canvasHeight - 14, nd.y + nd.h + 13)
+              ? Math.max(headerH + 13, nd.y - 14)
+              : Math.min(canvasHeight - 15, nd.y + nd.h + 14)
         }
       }
     }
 
-    for (let pass = 0; pass < 4; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
       for (let i = 0; i < links.length; i++) {
         const a = links[i]!
         if (!a.showLabel) continue
@@ -1509,11 +1711,11 @@ const dagLayout = computed(() => {
           if (!b.showLabel) continue
           if (Math.abs(a.labelX - b.labelX) < (a.labelW + b.labelW) / 2 + 6) {
             const dy = b.labelY - a.labelY
-            if (Math.abs(dy) < 23) {
-              const shift = (23 - Math.abs(dy)) / 2
+            if (Math.abs(dy) < 25) {
+              const shift = (25 - Math.abs(dy)) / 2
               const dir = dy >= 0 ? 1 : -1
-              a.labelY = Math.max(headerH + 12, Math.min(canvasHeight - 14, a.labelY - dir * shift))
-              b.labelY = Math.max(headerH + 12, Math.min(canvasHeight - 14, b.labelY + dir * shift))
+              a.labelY = Math.max(headerH + 13, Math.min(canvasHeight - 15, a.labelY - dir * shift))
+              b.labelY = Math.max(headerH + 13, Math.min(canvasHeight - 15, b.labelY + dir * shift))
             }
           }
         }
@@ -2499,8 +2701,16 @@ function isLinkSelected(lnk: DagEdgeView): boolean {
   )
 }
 
+function isLinkHovered(lnk: DagEdgeView): boolean {
+  return Boolean(hoveredEdgeKey.value) && lnk.key === hoveredEdgeKey.value
+}
+
+function isLinkHighlighted(lnk: DagEdgeView): boolean {
+  return isLinkSelected(lnk) || isLinkHovered(lnk)
+}
+
 function shouldRenderEdgeLabel(lnk: DagEdgeView): boolean {
-  if (isLinkSelected(lnk) || hoveredEdgeKey.value === lnk.key) return true
+  if (isLinkHighlighted(lnk)) return true
   if (labelMode.value === 'none') return false
   if (labelMode.value === 'all') return true
   if (hoveredNode.value) {
@@ -2556,8 +2766,10 @@ function isNodeFocused(nodeName: string): boolean {
 
 const orderedLinks = computed(() => {
   return [...dagLayout.value.links].sort((a, b) => {
-    const scoreA = (isLinkSelected(a) ? 4 : 0) + (isLinkFocused(a) ? 2 : 0)
-    const scoreB = (isLinkSelected(b) ? 4 : 0) + (isLinkFocused(b) ? 2 : 0)
+    const scoreA =
+      (isLinkHovered(a) ? 8 : 0) + (isLinkSelected(a) ? 4 : 0) + (isLinkFocused(a) ? 2 : 0)
+    const scoreB =
+      (isLinkHovered(b) ? 8 : 0) + (isLinkSelected(b) ? 4 : 0) + (isLinkFocused(b) ? 2 : 0)
     return scoreA - scoreB
   })
 })
@@ -2786,7 +2998,8 @@ function onEdgeEnter(ev: MouseEvent, lnk: DagEdgeView) {
   tooltip.kind = 'edge'
   tooltip.title = `${e.caller} → ${e.target}`
   tooltip.subtitle = ''
-  tooltip.protocol = e.protocol.toUpperCase()
+  tooltip.protocol = lnk.protoTag
+  tooltip.badgeClass = protoBadgeClass(e.protocol)
   tooltip.lines = [
     { label: 'Поток', value: fmtBothRates(e.rps) },
     {
@@ -2811,6 +3024,12 @@ function onNodeEnter(ev: MouseEvent, n: DagNodeView) {
   tooltip.title = n.name
   tooltip.subtitle = n.title && n.title !== n.name ? n.title : ''
   tooltip.protocol = n.badge
+  tooltip.badgeClass =
+    n.badgeTone === 'hub' || n.badgeTone === 'ext'
+      ? 'badge-amber'
+      : n.badgeTone === 'k8s'
+        ? 'badge-blue'
+        : 'badge-muted'
   tooltip.lines = [
     {
       label: 'Входящий поток',
@@ -3454,9 +3673,16 @@ onUnmounted(() => {
             </div>
 
             <template v-if="selectedCaller && selectedTarget">
-              <span class="badge badge-blue mono">
+              <span
+                :class="[
+                  'badge mono',
+                  selectedProtocol ? protoBadgeClass(selectedProtocol) : 'badge-blue',
+                ]"
+              >
                 {{ selectedCaller }} → {{ selectedTarget }}
-                <template v-if="selectedProtocol">({{ selectedProtocol.toUpperCase() }})</template>
+                <template v-if="selectedProtocol">
+                  ({{ selectedProtocol === 'grpc' ? 'gRPC' : selectedProtocol.toUpperCase() }})
+                </template>
               </span>
               <button type="button" class="btn btn-sm" @click="scrollToInspector">
                 Методы ↓
@@ -3791,76 +4017,104 @@ onUnmounted(() => {
                 @click.stop="selectEdge(lnk.edge, false)"
               >
                 <!-- Широкая невидимая зона для удобного клика и наведения -->
-                <path :d="lnk.path" fill="none" stroke="transparent" stroke-width="18" />
+                <path :d="lnk.path" fill="none" stroke="transparent" stroke-width="20" />
 
-                <!-- Мягкий ореол выбранной или аварийной дуги -->
+                <!-- Мягкий ореол выбранной, наведённой или аварийной дуги -->
                 <path
-                  v-if="isLinkSelected(lnk) || lnk.edge.error_rate >= 0.05"
+                  v-if="isLinkHighlighted(lnk) || lnk.edge.error_rate >= 0.05"
                   :d="lnk.path"
                   fill="none"
                   :stroke="lnk.color"
-                  :stroke-width="lnk.strokeW + 5"
-                  stroke-opacity="0.18"
+                  :stroke-width="lnk.strokeW + 6"
+                  :stroke-opacity="isLinkHighlighted(lnk) ? 0.25 : 0.16"
                   stroke-linecap="round"
                 />
 
-                <!-- Базовая линия -->
+                <!-- Базовая линия (HTTP — сплошная, gRPC — штриховая) -->
                 <path
                   :d="lnk.path"
                   fill="none"
                   :stroke="lnk.color"
                   :stroke-width="lnk.strokeW"
-                  :stroke-opacity="isLinkSelected(lnk) ? 0.92 : 0.46"
+                  :stroke-dasharray="lnk.baseDash || undefined"
+                  :stroke-opacity="isLinkHighlighted(lnk) ? 0.96 : 0.68"
                   stroke-linecap="round"
                   class="dag-edge-line"
                 />
 
-                <!-- Бегущие импульсы живого трафика -->
+                <!-- Бегущие светлые импульсы живого трафика -->
                 <path
-                  v-if="isLinkFocused(lnk)"
+                  v-if="isLinkFocused(lnk) && lnk.edge.rps > 0"
                   :d="lnk.path"
                   fill="none"
-                  :stroke="lnk.color"
-                  :stroke-width="Math.max(2, lnk.strokeW * 0.78)"
-                  stroke-dasharray="6 20"
+                  :stroke="lnk.pulseColor"
+                  :stroke-width="lnk.pulseW"
+                  :stroke-dasharray="lnk.flowDash"
+                  stroke-opacity="0.92"
                   stroke-linecap="round"
                   class="edge-flow-anim"
                   :style="{ '--flow-dur': lnk.flowDur }"
                 />
 
-                <!-- Направленный наконечник-стрелка на выбранной грани целевого узла -->
+                <!-- Направленный наконечник-стрелка по касательной и толщине линии -->
                 <polygon
                   :points="lnk.arrowPoints"
                   :fill="lnk.color"
                   class="dag-edge-dot"
                 />
 
-                <!-- Чистая капсула с метрикой на дуге -->
+                <!-- Чистая капсула с мини-бейджем протокола и метриками на дуге -->
                 <g
                   v-if="shouldRenderEdgeLabel(lnk)"
                   :transform="`translate(${lnk.labelX}, ${lnk.labelY})`"
                 >
                   <rect
                     :x="-lnk.labelW / 2"
-                    y="-10.5"
+                    y="-11"
                     :width="lnk.labelW"
-                    height="21"
-                    rx="10.5"
+                    height="22"
+                    rx="11"
                     fill="#0b0f17"
-                    fill-opacity="0.92"
-                    :stroke="isLinkSelected(lnk) ? lnk.color : '#293752'"
-                    :stroke-width="isLinkSelected(lnk) ? 1.5 : 1"
+                    fill-opacity="0.93"
+                    :stroke="lnk.color"
+                    :stroke-opacity="isLinkHighlighted(lnk) ? 0.95 : 0.45"
+                    :stroke-width="isLinkHighlighted(lnk) ? 1.6 : 1.1"
+                  />
+                  <rect
+                    :x="-lnk.labelW / 2 + 4"
+                    y="-7"
+                    width="31"
+                    height="14"
+                    rx="7"
+                    :fill="lnk.protoColor"
+                    fill-opacity="0.18"
                   />
                   <text
-                    x="0"
+                    :x="-lnk.labelW / 2 + 19.5"
                     y="0.5"
                     text-anchor="middle"
                     dominant-baseline="central"
-                    fill="#dce6f5"
-                    font-size="11"
+                    :fill="lnk.protoColor"
+                    font-size="9"
+                    font-weight="700"
                     font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
                   >
-                    {{ lnk.labelText }}
+                    {{ lnk.protoTag }}
+                  </text>
+                  <text
+                    :x="-lnk.labelW / 2 + 41"
+                    y="0.5"
+                    text-anchor="start"
+                    dominant-baseline="central"
+                    fill="#e2ebf8"
+                    font-size="10.8"
+                    font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {{ lnk.labelText }}<tspan
+                      v-if="lnk.errText"
+                      :fill="lnk.errColor"
+                      font-weight="700"
+                    > · {{ lnk.errText }}</tspan>
                   </text>
                 </g>
               </g>
@@ -4030,7 +4284,7 @@ onUnmounted(() => {
                     {{ tooltip.subtitle }}
                   </div>
                 </div>
-                <span class="badge badge-blue mono">{{ tooltip.protocol }}</span>
+                <span :class="['badge mono', tooltip.badgeClass]">{{ tooltip.protocol }}</span>
               </div>
               <div class="graph-tooltip-rows">
                 <div v-for="(ln, idx) in tooltip.lines" :key="idx" class="graph-tooltip-row">
@@ -4048,20 +4302,28 @@ onUnmounted(() => {
           <div class="graph-footer-bar">
             <div class="graph-legend">
               <template v-if="colorMode === 'protocol'">
-                <span><i style="background: #3b82f6"></i>HTTP</span>
-                <span><i style="background: #8b5cf6"></i>gRPC</span>
+                <span><i class="legend-line-http" style="background: #38bdf8"></i>HTTP</span>
+                <span><i class="legend-line-grpc" style="--line-c: #e879f9"></i>gRPC</span>
               </template>
               <template v-else-if="colorMode === 'latency'">
                 <span><i style="background: #10b981"></i>&lt; 250 ms</span>
                 <span><i style="background: #f59e0b"></i>250 ms – 1 s</span>
                 <span><i style="background: #ef4444"></i>&ge; 1 s</span>
+                <span><i class="legend-line-http" style="background: #94a3b8"></i>HTTP</span>
+                <span><i class="legend-line-grpc" style="--line-c: #94a3b8"></i>gRPC</span>
               </template>
               <template v-else>
-                <span><i style="background: #3b82f6"></i>HTTP OK</span>
-                <span><i style="background: #8b5cf6"></i>gRPC OK</span>
+                <span><i class="legend-line-http" style="background: #38bdf8"></i>HTTP OK</span>
+                <span><i class="legend-line-grpc" style="--line-c: #e879f9"></i>gRPC OK</span>
                 <span><i style="background: #f59e0b"></i>&ge;1% err / &ge;1s</span>
                 <span><i style="background: #ef4444"></i>&ge;5% ошибок</span>
               </template>
+              <span title="Толщина линии зависит от интенсивности потока (RPM/RPS)">
+                <span class="legend-weight-bars" aria-hidden="true">
+                  <b></b><b></b><b></b>
+                </span>
+                Толщина = поток
+              </span>
               <span><i class="legend-hub-box"></i>Хаб (HUB)</span>
             </div>
             <div class="graph-hint-text">
@@ -4658,10 +4920,8 @@ onUnmounted(() => {
                 </td>
                 <td class="mono">
                   <div style="display: flex; align-items: center; gap: 7px">
-                    <span
-                      :class="['badge', m.protocol === 'grpc' ? 'badge-purple' : 'badge-blue']"
-                    >
-                      {{ m.protocol.toUpperCase() }}
+                    <span :class="['badge', protoBadgeClass(m.protocol)]">
+                      {{ m.protocol === 'grpc' ? 'gRPC' : m.protocol.toUpperCase() }}
                     </span>
                     <span style="word-break: break-all; font-weight: 500">{{ m.method }}</span>
                   </div>
@@ -4754,8 +5014,8 @@ onUnmounted(() => {
                 <td class="mono" style="font-weight: 600">{{ e.caller }}</td>
                 <td class="mono" style="font-weight: 600; color: #60a5fa">{{ e.target }}</td>
                 <td>
-                  <span :class="['badge', e.protocol === 'grpc' ? 'badge-purple' : 'badge-blue']">
-                    {{ e.protocol.toUpperCase() }}
+                  <span :class="['badge', protoBadgeClass(e.protocol)]">
+                    {{ e.protocol === 'grpc' ? 'gRPC' : e.protocol.toUpperCase() }}
                   </span>
                 </td>
                 <td class="mono">{{ fmtRate(e.rps, true) }}</td>
@@ -5142,9 +5402,55 @@ onUnmounted(() => {
   border: 1px solid #f59e0b;
 }
 
+.graph-legend i.legend-line-http {
+  width: 20px;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.graph-legend i.legend-line-grpc {
+  width: 20px;
+  height: 3px;
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--line-c, #e879f9) 0 5.5px,
+    transparent 5.5px 9.5px
+  );
+}
+
+.legend-weight-bars {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 16px;
+}
+
+.legend-weight-bars b {
+  display: block;
+  width: 100%;
+  border-radius: 999px;
+  background: #94a3b8;
+}
+
+.legend-weight-bars b:nth-child(1) {
+  height: 1.2px;
+  opacity: 0.65;
+}
+
+.legend-weight-bars b:nth-child(2) {
+  height: 2.4px;
+  opacity: 0.82;
+}
+
+.legend-weight-bars b:nth-child(3) {
+  height: 4px;
+}
+
 @keyframes spineFlowDash {
   to {
-    stroke-dashoffset: -52;
+    stroke-dashoffset: -72;
   }
 }
 
@@ -5394,13 +5700,23 @@ onUnmounted(() => {
 }
 
 .proto-mini.http {
-  background: var(--accent-soft);
-  color: #60a5fa;
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
 }
 
 .proto-mini.grpc {
-  background: var(--purple-soft);
-  color: #c4b5fd;
+  background: rgba(232, 121, 249, 0.16);
+  color: #f0abfc;
+}
+
+.badge-http {
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+}
+
+.badge-grpc {
+  background: rgba(232, 121, 249, 0.16);
+  color: #f0abfc;
 }
 
 .top-p99-tag {
