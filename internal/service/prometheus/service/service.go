@@ -73,116 +73,117 @@ func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.To
 		target   string
 		protocol string
 	}
+	type edgeAcc struct {
+		edge      promModel.Edge
+		rawRPS    float64
+		rawErrRPS float64
+		buckets   bucketAcc
+	}
 
 	var mu sync.Mutex
-	edgesMap := make(map[edgeKey]*promModel.Edge)
-	getEdge := func(m map[string]string) *promModel.Edge {
+	edgesMap := make(map[edgeKey]*edgeAcc)
+	var globalUpstreamBuckets bucketAcc
+
+	getEdgeAcc := func(m map[string]string) *edgeAcc {
 		k := edgeKey{
 			caller:   cmp.Or(m["caller"], "unknown"),
 			target:   cmp.Or(m["target"], "unknown"),
 			protocol: m["protocol"],
 		}
-		e, ok := edgesMap[k]
+		acc, ok := edgesMap[k]
 		if !ok {
-			e = &promModel.Edge{
-				Caller:   k.caller,
-				Target:   k.target,
-				Protocol: k.protocol,
+			acc = &edgeAcc{
+				edge: promModel.Edge{
+					Caller:   k.caller,
+					Target:   k.target,
+					Protocol: k.protocol,
+				},
 			}
-			edgesMap[k] = e
+			edgesMap[k] = acc
 		}
-		return e
+		return acc
 	}
 
 	g, gCtx := errgroup.WithContext(ctx)
 
-	// 1. RPS по рёбрам caller -> target
+	// 1. RPS и Error RPS по рёбрам caller -> target за один запрос
 	g.Go(func() error {
-		samples, err := s.instantQuery(gCtx, fmt.Sprintf(`sum by (caller, target, protocol) (rate(spine_request_total[%s]))`, win))
+		samples, err := s.instantQuery(gCtx, fmt.Sprintf(`sum by (caller, target, protocol, status) (rate(spine_request_total[%s]))`, win))
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		for _, sm := range samples {
 			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v > 0 {
-				getEdge(sm.Metric).RPS = round6(v)
+				acc := getEdgeAcc(sm.Metric)
+				acc.rawRPS += v
+				if sm.Metric["status"] == "error" {
+					acc.rawErrRPS += v
+				}
 			}
 		}
 		mu.Unlock()
 		return nil
 	})
 
-	// 2. Error RPS по рёбрам
+	// 2. Один скан бакетов spine_upstream_duration_seconds_bucket и для всех рёбер, и для глобального Summary
 	g.Go(func() error {
-		samples, err := s.instantQuery(gCtx, fmt.Sprintf(`sum by (caller, target, protocol) (rate(spine_request_total{status="error"}[%s]))`, win))
+		expr := fmt.Sprintf(`sum by (caller, target, protocol, le) (rate(spine_upstream_duration_seconds_bucket[%s]))`, win)
+		samples, err := s.instantQuery(gCtx, expr)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		for _, sm := range samples {
-			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v > 0 {
-				getEdge(sm.Metric).ErrorRPS = round6(v)
+			le, okLE := parseBucketLE(sm.Metric["le"])
+			if !okLE {
+				continue
+			}
+			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v >= 0 {
+				getEdgeAcc(sm.Metric).buckets.add(le, v)
+				globalUpstreamBuckets.add(le, v)
 			}
 		}
 		mu.Unlock()
 		return nil
 	})
 
-	// 3. Upstream latency квантили по рёбрам (p50, p95, p99)
-	for _, q := range []struct {
-		phi   string
-		apply func(e *promModel.Edge, ms float64)
-	}{
-		{"0.50", func(e *promModel.Edge, ms float64) { e.P50UpstreamMs = ms }},
-		{"0.95", func(e *promModel.Edge, ms float64) { e.P95UpstreamMs = ms }},
-		{"0.99", func(e *promModel.Edge, ms float64) { e.P99UpstreamMs = ms }},
-	} {
-		g.Go(func() error {
-			expr := fmt.Sprintf(`histogram_quantile(%s, sum by (caller, target, protocol, le) (rate(spine_upstream_duration_seconds_bucket[%s])))`, q.phi, win)
-			samples, err := s.instantQuery(gCtx, expr)
-			if err != nil {
-				return err
-			}
-			mu.Lock()
-			for _, sm := range samples {
-				if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v > 0 {
-					q.apply(getEdge(sm.Metric), round3(v*1000))
-				}
-			}
-			mu.Unlock()
-			return nil
-		})
-	}
-
-	// 4. Глобальные квантили upstream и proxy_overhead + active_requests
+	// 3. Один скан бакетов spine_proxy_overhead_seconds_bucket для p50/p95/p99
 	g.Go(func() error {
-		for _, item := range []struct {
-			expr string
-			dest *float64
-			ms   bool
-		}{
-			{fmt.Sprintf(`histogram_quantile(0.50, sum by (le) (rate(spine_upstream_duration_seconds_bucket[%s])))`, win), &out.Summary.P50UpstreamMs, true},
-			{fmt.Sprintf(`histogram_quantile(0.95, sum by (le) (rate(spine_upstream_duration_seconds_bucket[%s])))`, win), &out.Summary.P95UpstreamMs, true},
-			{fmt.Sprintf(`histogram_quantile(0.99, sum by (le) (rate(spine_upstream_duration_seconds_bucket[%s])))`, win), &out.Summary.P99UpstreamMs, true},
-			{fmt.Sprintf(`histogram_quantile(0.50, sum by (le) (rate(spine_proxy_overhead_seconds_bucket[%s])))`, win), &out.Summary.P50OverheadMs, true},
-			{fmt.Sprintf(`histogram_quantile(0.95, sum by (le) (rate(spine_proxy_overhead_seconds_bucket[%s])))`, win), &out.Summary.P95OverheadMs, true},
-			{fmt.Sprintf(`histogram_quantile(0.99, sum by (le) (rate(spine_proxy_overhead_seconds_bucket[%s])))`, win), &out.Summary.P99OverheadMs, true},
-			{`sum(spine_active_requests)`, &out.Summary.ActiveRequests, false},
-		} {
-			samples, err := s.instantQuery(gCtx, item.expr)
-			if err != nil {
-				return err
+		samples, err := s.instantQuery(gCtx, fmt.Sprintf(`sum by (le) (rate(spine_proxy_overhead_seconds_bucket[%s]))`, win))
+		if err != nil {
+			return err
+		}
+		var ovBuckets bucketAcc
+		for _, sm := range samples {
+			le, okLE := parseBucketLE(sm.Metric["le"])
+			if !okLE {
+				continue
 			}
-			if len(samples) > 0 {
-				if _, v, ok := localModel.ParsePromSamplePair(samples[0].Value); ok && v > 0 {
-					mu.Lock()
-					if item.ms {
-						*item.dest = round3(v * 1000)
-					} else {
-						*item.dest = round3(v)
-					}
-					mu.Unlock()
-				}
+			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v >= 0 {
+				ovBuckets.add(le, v)
+			}
+		}
+		p50, p95, p99 := quantilesMs(ovBuckets)
+		mu.Lock()
+		out.Summary.P50OverheadMs = p50
+		out.Summary.P95OverheadMs = p95
+		out.Summary.P99OverheadMs = p99
+		mu.Unlock()
+		return nil
+	})
+
+	// 4. Активные запросы
+	g.Go(func() error {
+		samples, err := s.instantQuery(gCtx, `sum(spine_active_requests)`)
+		if err != nil {
+			return err
+		}
+		if len(samples) > 0 {
+			if _, v, ok := localModel.ParsePromSamplePair(samples[0].Value); ok && v > 0 {
+				mu.Lock()
+				out.Summary.ActiveRequests = round3(v)
+				mu.Unlock()
 			}
 		}
 		return nil
@@ -195,18 +196,24 @@ func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.To
 	}
 
 	out.Available = true
+	out.Summary.P50UpstreamMs, out.Summary.P95UpstreamMs, out.Summary.P99UpstreamMs = quantilesMs(globalUpstreamBuckets)
+
 	edges := make([]promModel.Edge, 0, len(edgesMap))
 	var totalRPS, totalErrRPS float64
-	for _, e := range edgesMap {
+	for _, acc := range edgesMap {
+		e := acc.edge
+		e.RPS = round6(acc.rawRPS)
+		e.ErrorRPS = round6(acc.rawErrRPS)
 		if e.RPS <= 0 && e.ErrorRPS <= 0 {
 			continue
 		}
 		if e.RPS > 0 {
 			e.ErrorRate = round4(min(e.ErrorRPS/e.RPS, 1))
 		}
+		e.P50UpstreamMs, e.P95UpstreamMs, e.P99UpstreamMs = quantilesMs(acc.buckets)
 		totalRPS += e.RPS
 		totalErrRPS += e.ErrorRPS
-		edges = append(edges, *e)
+		edges = append(edges, e)
 	}
 
 	slices.SortFunc(edges, func(a, b promModel.Edge) int {
@@ -258,6 +265,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		rawRPS    float64
 		rawErrRPS float64
 		codes     []rawCode
+		buckets   bucketAcc
 	}
 
 	var mu sync.Mutex
@@ -313,32 +321,26 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		return nil
 	})
 
-	// 2. Перцентили задержек по методам (p50, p95, p99)
-	for _, q := range []struct {
-		phi   string
-		apply func(st *promModel.MethodStat, ms float64)
-	}{
-		{"0.50", func(st *promModel.MethodStat, ms float64) { st.P50UpstreamMs = ms }},
-		{"0.95", func(st *promModel.MethodStat, ms float64) { st.P95UpstreamMs = ms }},
-		{"0.99", func(st *promModel.MethodStat, ms float64) { st.P99UpstreamMs = ms }},
-	} {
-		g.Go(func() error {
-			expr := fmt.Sprintf(`histogram_quantile(%s, sum by (caller, target, protocol, method, le) (rate(spine_upstream_duration_seconds_bucket{%s}[%s])))`, q.phi, histFilter, win)
-			samples, err := s.instantQuery(gCtx, expr)
-			if err != nil {
-				return err
+	// 2. Один скан бакетов для расчёта перцентилей задержек по методам (p50, p95, p99) в Go
+	g.Go(func() error {
+		expr := fmt.Sprintf(`sum by (caller, target, protocol, method, le) (rate(spine_upstream_duration_seconds_bucket{%s}[%s]))`, histFilter, win)
+		samples, err := s.instantQuery(gCtx, expr)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		for _, sm := range samples {
+			le, okLE := parseBucketLE(sm.Metric["le"])
+			if !okLE {
+				continue
 			}
-			mu.Lock()
-			for _, sm := range samples {
-				if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v > 0 {
-					acc := getAcc(sm.Metric)
-					q.apply(&acc.stat, round3(v*1000))
-				}
+			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v >= 0 {
+				getAcc(sm.Metric).buckets.add(le, v)
 			}
-			mu.Unlock()
-			return nil
-		})
-	}
+		}
+		mu.Unlock()
+		return nil
+	})
 
 	if err := g.Wait(); err != nil {
 		out.Available = false
@@ -357,6 +359,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		if acc.rawRPS > 0 {
 			acc.stat.ErrorRate = round4(min(acc.rawErrRPS/acc.rawRPS, 1))
 		}
+		acc.stat.P50UpstreamMs, acc.stat.P95UpstreamMs, acc.stat.P99UpstreamMs = quantilesMs(acc.buckets)
 
 		slices.SortFunc(acc.codes, func(a, b rawCode) int {
 			if c := cmp.Compare(b.rps, a.rps); c != 0 {
@@ -450,20 +453,22 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 	end := now.Unix()
 
 	lblFilter := buildLabelFilter(filter.Caller, filter.Target, filter.Protocol, filter.Method)
-	errFilter := appendFilter(lblFilter, `status="error"`)
-	okFilter := appendFilter(lblFilter, `status="ok"`)
 
-	rpsByTs := make(map[int64]*promModel.RPSPoint)
+	type rpsAcc struct {
+		ok  float64
+		err float64
+	}
+	rpsByTs := make(map[int64]*rpsAcc)
 	latByTs := make(map[int64]*promModel.LatencyPoint)
 	var mu sync.Mutex
 
-	getRPSPt := func(ts int64) *promModel.RPSPoint {
-		pt, ok := rpsByTs[ts]
+	getRPSAcc := func(ts int64) *rpsAcc {
+		acc, ok := rpsByTs[ts]
 		if !ok {
-			pt = &promModel.RPSPoint{TsUnix: ts}
-			rpsByTs[ts] = pt
+			acc = &rpsAcc{}
+			rpsByTs[ts] = acc
 		}
-		return pt
+		return acc
 	}
 	getLatPt := func(ts int64) *promModel.LatencyPoint {
 		pt, ok := latByTs[ts]
@@ -476,84 +481,88 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 
 	g, gCtx := errgroup.WithContext(ctx)
 
+	// 1. Ok и Error RPS за один query_range
 	g.Go(func() error {
-		samples, err := s.rangeQuery(gCtx, fmt.Sprintf(`sum(rate(spine_request_total{%s}[%s]))`, okFilter, rateWin), start, end, stepSec)
+		samples, err := s.rangeQuery(gCtx, fmt.Sprintf(`sum by (status) (rate(spine_request_total{%s}[%s]))`, lblFilter, rateWin), start, end, stepSec)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		for _, sm := range samples {
+			isErr := sm.Metric["status"] == "error"
 			for _, pair := range sm.Values {
 				if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
-					getRPSPt(ts).OkRPS = round6(v)
-				}
-			}
-		}
-		mu.Unlock()
-		return nil
-	})
-
-	g.Go(func() error {
-		samples, err := s.rangeQuery(gCtx, fmt.Sprintf(`sum(rate(spine_request_total{%s}[%s]))`, errFilter, rateWin), start, end, stepSec)
-		if err != nil {
-			return err
-		}
-		mu.Lock()
-		for _, sm := range samples {
-			for _, pair := range sm.Values {
-				if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
-					getRPSPt(ts).ErrRPS = round6(v)
-				}
-			}
-		}
-		mu.Unlock()
-		return nil
-	})
-
-	for _, q := range []struct {
-		phi   string
-		apply func(pt *promModel.LatencyPoint, ms float64)
-	}{
-		{"0.50", func(pt *promModel.LatencyPoint, ms float64) { pt.P50UpstreamMs = ms }},
-		{"0.95", func(pt *promModel.LatencyPoint, ms float64) { pt.P95UpstreamMs = ms }},
-		{"0.99", func(pt *promModel.LatencyPoint, ms float64) { pt.P99UpstreamMs = ms }},
-	} {
-		g.Go(func() error {
-			expr := fmt.Sprintf(`histogram_quantile(%s, sum by (le) (rate(spine_upstream_duration_seconds_bucket{%s}[%s])))`, q.phi, lblFilter, rateWin)
-			samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
-			if err != nil {
-				return err
-			}
-			mu.Lock()
-			for _, sm := range samples {
-				for _, pair := range sm.Values {
-					if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
-						q.apply(getLatPt(ts), round3(v*1000))
+					acc := getRPSAcc(ts)
+					if isErr {
+						acc.err += v
+					} else {
+						acc.ok += v
 					}
 				}
 			}
-			mu.Unlock()
-			return nil
-		})
-	}
+		}
+		mu.Unlock()
+		return nil
+	})
 
+	// 2. Один query_range бакетов spine_upstream_duration_seconds_bucket для p50/p95/p99
+	g.Go(func() error {
+		expr := fmt.Sprintf(`sum by (le) (rate(spine_upstream_duration_seconds_bucket{%s}[%s]))`, lblFilter, rateWin)
+		samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
+		if err != nil {
+			return err
+		}
+		tsBuckets := make(map[int64]bucketAcc)
+		for _, sm := range samples {
+			le, okLE := parseBucketLE(sm.Metric["le"])
+			if !okLE {
+				continue
+			}
+			for _, pair := range sm.Values {
+				if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
+					acc := tsBuckets[ts]
+					acc.add(le, v)
+					tsBuckets[ts] = acc
+				}
+			}
+		}
+		mu.Lock()
+		for ts, bAcc := range tsBuckets {
+			pt := getLatPt(ts)
+			pt.P50UpstreamMs, pt.P95UpstreamMs, pt.P99UpstreamMs = quantilesMs(bAcc)
+		}
+		mu.Unlock()
+		return nil
+	})
+
+	// 3. Один query_range бакетов spine_proxy_overhead_seconds_bucket для p95
 	g.Go(func() error {
 		ovFilter := ""
 		if p, ok := quotePromLabelVal(filter.Protocol); ok {
 			ovFilter = "protocol=" + p
 		}
-		expr := fmt.Sprintf(`histogram_quantile(0.95, sum by (le) (rate(spine_proxy_overhead_seconds_bucket{%s}[%s])))`, ovFilter, rateWin)
+		expr := fmt.Sprintf(`sum by (le) (rate(spine_proxy_overhead_seconds_bucket{%s}[%s]))`, ovFilter, rateWin)
 		samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
 		if err != nil {
 			return err
 		}
-		mu.Lock()
+		tsBuckets := make(map[int64]bucketAcc)
 		for _, sm := range samples {
+			le, okLE := parseBucketLE(sm.Metric["le"])
+			if !okLE {
+				continue
+			}
 			for _, pair := range sm.Values {
 				if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
-					getLatPt(ts).P95OverheadMs = round3(v * 1000)
+					acc := tsBuckets[ts]
+					acc.add(le, v)
+					tsBuckets[ts] = acc
 				}
 			}
+		}
+		mu.Lock()
+		for ts, bAcc := range tsBuckets {
+			getLatPt(ts).P95OverheadMs = quantileMs(bAcc, 0.95)
 		}
 		mu.Unlock()
 		return nil
@@ -565,8 +574,12 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 	}
 
 	out.Available = true
-	for _, pt := range rpsByTs {
-		out.RPSPoints = append(out.RPSPoints, *pt)
+	for ts, acc := range rpsByTs {
+		out.RPSPoints = append(out.RPSPoints, promModel.RPSPoint{
+			TsUnix: ts,
+			OkRPS:  round6(acc.ok),
+			ErrRPS: round6(acc.err),
+		})
 	}
 	slices.SortFunc(out.RPSPoints, func(a, b promModel.RPSPoint) int {
 		return cmp.Compare(a.TsUnix, b.TsUnix)

@@ -104,6 +104,8 @@ const rpsHoverIdx = ref<number | null>(null)
 const latHoverIdx = ref<number | null>(null)
 
 let timer: ReturnType<typeof setInterval> | null = null
+let loadInFlight = false
+let loadQueued = false
 
 function edgeKeyOf(caller: string, target: string, protocol: string): string {
   return `${caller}\0${target}\0${protocol}`
@@ -279,6 +281,11 @@ async function loadScopedMethodsIfNeeded() {
 }
 
 async function loadAll() {
+  if (loadInFlight) {
+    loadQueued = true
+    return
+  }
+  loadInFlight = true
   loading.value = true
   try {
     const topo = await apiFetch<MonitoringTopologyRep>(
@@ -322,6 +329,11 @@ async function loadAll() {
       err instanceof ApiError ? err.message : 'Не удалось загрузить данные мониторинга'
   } finally {
     loading.value = false
+    loadInFlight = false
+    if (loadQueued) {
+      loadQueued = false
+      void loadAll()
+    }
   }
 }
 
@@ -2573,14 +2585,23 @@ function onKeyDown(ev: KeyboardEvent) {
   }
 }
 
+function onVisibilityChange() {
+  if (!document.hidden) {
+    void loadAll()
+  }
+}
+
 onMounted(() => {
   readUrlState()
   window.addEventListener('mousemove', onWindowMouseMove)
   window.addEventListener('mouseup', onWindowMouseUp)
   window.addEventListener('keydown', onKeyDown)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   void loadAll()
   timer = setInterval(() => {
-    void loadAll()
+    if (!document.hidden && !loadInFlight) {
+      void loadAll()
+    }
   }, 12000)
 })
 
@@ -2588,6 +2609,7 @@ onUnmounted(() => {
   window.removeEventListener('mousemove', onWindowMouseMove)
   window.removeEventListener('mouseup', onWindowMouseUp)
   window.removeEventListener('keydown', onKeyDown)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   if (timer) clearInterval(timer)
 })
 </script>

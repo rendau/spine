@@ -12,6 +12,7 @@ const items = ref<RouterStateItem[]>([])
 let timer: ReturnType<typeof setInterval> | null = null
 
 async function loadRouters() {
+  if (loading.value) return
   loading.value = true
   try {
     const rep = await apiFetch<RouterListRep>('/router')
@@ -48,14 +49,24 @@ function formatRelative(ts?: string): string {
   return `${sec}с назад`
 }
 
+function onVisibilityChange() {
+  if (!document.hidden) {
+    void loadRouters()
+  }
+}
+
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   void loadRouters()
   timer = setInterval(() => {
-    void loadRouters()
+    if (!document.hidden) {
+      void loadRouters()
+    }
   }, 5000)
 })
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   if (timer) clearInterval(timer)
 })
 </script>
