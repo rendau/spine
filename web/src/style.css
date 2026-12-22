@@ -265,6 +265,11 @@ code,
   flex-wrap: wrap;
 }
 
+.page-header > :first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
 .page-title {
   margin: 0;
   font-size: 20px;
@@ -413,6 +418,20 @@ code,
   height: 28px;
   padding: 0 10px;
   font-size: 12px;
+}
+
+.btn-icon {
+  width: 36px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.btn svg {
+  flex-shrink: 0;
+}
+
+.icon-spin {
+  animation: spin 0.8s linear infinite;
 }
 
 .input,
