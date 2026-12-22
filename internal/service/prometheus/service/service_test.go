@@ -2,11 +2,14 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,7 +101,7 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	}))
 	defer mock.Close()
 
-	svc := promSvc.New(mock.URL)
+	svc := promSvc.New(mock.URL, nil)
 
 	// 1. GetTopology: ровно 4 запроса (ни одного histogram_quantile в PromQL)
 	topo, err := svc.GetTopology(context.Background(), "5m")
@@ -211,7 +214,7 @@ func TestHistogramQuantileEdgeCases(t *testing.T) {
 	}))
 	defer mock.Close()
 
-	svc := promSvc.New(mock.URL)
+	svc := promSvc.New(mock.URL, nil)
 	topo, err := svc.GetTopology(context.Background(), "5m")
 	require.NoError(t, err)
 	require.Len(t, topo.Edges, 2)
@@ -225,4 +228,119 @@ func TestHistogramQuantileEdgeCases(t *testing.T) {
 	assert.Equal(t, 100.0, byTarget["jitter"].P50UpstreamMs)
 	// rank=9.5 на интервале (0.25..0.5] с prevCount=5.0, count=5.0: 0.25 + 0.25*(4.5/5.0) = 0.475s = 475ms
 	assert.Equal(t, 475.0, byTarget["jitter"].P95UpstreamMs)
+}
+
+type mockCache struct {
+	mu      sync.Mutex
+	entries map[string][]byte
+	lastTTL time.Duration
+	failErr error
+}
+
+func newMockCache() *mockCache {
+	return &mockCache{entries: make(map[string][]byte)}
+}
+
+func (m *mockCache) Get(_ context.Context, key string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return nil, false, m.failErr
+	}
+	v, ok := m.entries[key]
+	return v, ok, nil
+}
+
+func (m *mockCache) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return m.failErr
+	}
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	m.entries[key] = cp
+	m.lastTTL = ttl
+	return nil
+}
+
+func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
+	var promCalls atomic.Int32
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		promCalls.Add(1)
+		q := r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/api/v1/query_range") {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
+				{"metric":{"status":"ok","le":"+Inf"},"values":[[1700000000,"5.0"]]}
+			]}}`))
+			return
+		}
+		if strings.Contains(q, "spine_request_total") {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"caller":"api","target":"auth","protocol":"grpc","method":"/auth.Auth/Check","status":"ok","code":"OK"},"value":[1700000000,"12.5"]}
+			]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	defer mock.Close()
+
+	cache := newMockCache()
+	svc := promSvc.New(mock.URL, cache)
+
+	// 1. Первый вызов GetTopology — промах кэша (4 запроса в Prometheus) + запись с TTL 5s
+	topo1, err := svc.GetTopology(context.Background(), "5m")
+	require.NoError(t, err)
+	require.True(t, topo1.Available)
+	assert.Equal(t, 12.5, topo1.Summary.TotalRPS)
+	assert.Equal(t, int32(4), promCalls.Load())
+	assert.Equal(t, 5*time.Second, cache.lastTTL)
+
+	// Повторный вызов с тем же окном — попадание в кэш (0 новых запросов в Prometheus), возвращается независимая копия
+	topo1.Nodes = []promModel.Node{{Name: "mutated"}}
+	topo2, err := svc.GetTopology(context.Background(), "5m")
+	require.NoError(t, err)
+	assert.Equal(t, 12.5, topo2.Summary.TotalRPS)
+	assert.Empty(t, topo2.Nodes)
+	assert.Equal(t, int32(4), promCalls.Load())
+
+	// 2. GetMethods и GetSeries — промах, затем попадание в кэш
+	promCalls.Store(0)
+	mFilter := promModel.MethodsFilter{Window: "15m", Caller: "api"}
+	m1, err := svc.GetMethods(context.Background(), mFilter)
+	require.NoError(t, err)
+	require.True(t, m1.Available)
+	require.Len(t, m1.Methods, 1)
+	assert.Equal(t, int32(2), promCalls.Load())
+
+	m2, err := svc.GetMethods(context.Background(), mFilter)
+	require.NoError(t, err)
+	require.Len(t, m2.Methods, 1)
+	assert.Equal(t, int32(2), promCalls.Load())
+
+	promCalls.Store(0)
+	sFilter := promModel.SeriesFilter{Window: "15m", Caller: "api", Method: "POST /v1/a:b?x=1&y=2"}
+	s1, err := svc.GetSeries(context.Background(), sFilter)
+	require.NoError(t, err)
+	require.True(t, s1.Available)
+	assert.Equal(t, int32(3), promCalls.Load())
+
+	s2, err := svc.GetSeries(context.Background(), sFilter)
+	require.NoError(t, err)
+	require.True(t, s2.Available)
+	assert.Equal(t, int32(3), promCalls.Load())
+
+	// 3. Fail-open: если Redis возвращает ошибку, запрос не падает, а идёт напрямую в Prometheus
+	cache.mu.Lock()
+	cache.failErr = errors.New("redis connection refused")
+	cache.mu.Unlock()
+
+	promCalls.Store(0)
+	topo3, err := svc.GetTopology(context.Background(), "5m")
+	require.NoError(t, err)
+	require.True(t, topo3.Available)
+	assert.Equal(t, 12.5, topo3.Summary.TotalRPS)
+	assert.Equal(t, int32(4), promCalls.Load())
 }

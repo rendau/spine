@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -27,17 +28,20 @@ import (
 const (
 	maxReturnedMethods = 300
 	topLeaderboardSize = 8
+	cacheTTL           = 5 * time.Second
 )
 
 type Service struct {
 	baseURL    string
 	httpClient *http.Client
+	cache      CacheI
 }
 
-func New(prometheusURL string) *Service {
+func New(prometheusURL string, cache CacheI) *Service {
 	base := strings.TrimRight(strings.TrimSpace(prometheusURL), "/")
 	return &Service{
 		baseURL: base,
+		cache:   cache,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
@@ -66,6 +70,11 @@ func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.To
 	}
 	if !s.IsConfigured() {
 		return out, nil
+	}
+
+	cacheKey := "spine:prom:topology:" + win
+	if cached, ok := cacheGet[promModel.Topology](ctx, s.cache, cacheKey); ok {
+		return cached, nil
 	}
 
 	type edgeKey struct {
@@ -233,6 +242,7 @@ func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.To
 		out.Summary.ErrorRate = round4(min(totalErrRPS/totalRPS, 1))
 	}
 
+	cacheSet(ctx, s.cache, cacheKey, out)
 	return out, nil
 }
 
@@ -244,6 +254,11 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 	}
 	if !s.IsConfigured() {
 		return out, nil
+	}
+
+	cacheKey := methodsCacheKey(win, filter)
+	if cached, ok := cacheGet[promModel.MethodsOverview](ctx, s.cache, cacheKey); ok {
+		return cached, nil
 	}
 
 	baseFilter := buildLabelFilter(filter.Caller, filter.Target, filter.Protocol, "")
@@ -438,6 +453,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 	})
 	out.TopErrors = takeFirst(byErr, topLeaderboardSize)
 
+	cacheSet(ctx, s.cache, cacheKey, out)
 	return out, nil
 }
 
@@ -445,6 +461,12 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 	out := &promModel.Series{}
 	if !s.IsConfigured() {
 		return out, nil
+	}
+
+	win := normalizeWindow(filter.Window)
+	cacheKey := seriesCacheKey(win, filter)
+	if cached, ok := cacheGet[promModel.Series](ctx, s.cache, cacheKey); ok {
+		return cached, nil
 	}
 
 	winDur, stepSec, rateWin := windowRangeParams(filter.Window)
@@ -592,6 +614,7 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 		return cmp.Compare(a.TsUnix, b.TsUnix)
 	})
 
+	cacheSet(ctx, s.cache, cacheKey, out)
 	return out, nil
 }
 
@@ -739,4 +762,57 @@ func round4(v float64) float64 {
 
 func round6(v float64) float64 {
 	return math.Round(v*1e6) / 1e6
+}
+
+func cacheGet[T any](ctx context.Context, c CacheI, key string) (*T, bool) {
+	if c == nil {
+		return nil, false
+	}
+	raw, ok, err := c.Get(ctx, key)
+	if err != nil {
+		slog.Warn("prometheus cache get failed", "key", key, "error", err)
+		return nil, false
+	}
+	if !ok {
+		return nil, false
+	}
+	var val T
+	if err := json.Unmarshal(raw, &val); err != nil {
+		slog.Warn("prometheus cache unmarshal failed", "key", key, "error", err)
+		return nil, false
+	}
+	return &val, true
+}
+
+func cacheSet(ctx context.Context, c CacheI, key string, val any) {
+	if c == nil {
+		return
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		slog.Warn("prometheus cache marshal failed", "key", key, "error", err)
+		return
+	}
+	if err := c.Set(ctx, key, raw, cacheTTL); err != nil {
+		slog.Warn("prometheus cache set failed", "key", key, "error", err)
+	}
+}
+
+func methodsCacheKey(win string, f promModel.MethodsFilter) string {
+	v := url.Values{}
+	v.Set("w", win)
+	v.Set("c", strings.TrimSpace(f.Caller))
+	v.Set("t", strings.TrimSpace(f.Target))
+	v.Set("p", strings.TrimSpace(f.Protocol))
+	return "spine:prom:methods:" + v.Encode()
+}
+
+func seriesCacheKey(win string, f promModel.SeriesFilter) string {
+	v := url.Values{}
+	v.Set("w", win)
+	v.Set("c", strings.TrimSpace(f.Caller))
+	v.Set("t", strings.TrimSpace(f.Target))
+	v.Set("p", strings.TrimSpace(f.Protocol))
+	v.Set("m", strings.TrimSpace(f.Method))
+	return "spine:prom:series:" + v.Encode()
 }

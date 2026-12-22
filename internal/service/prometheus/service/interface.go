@@ -1,0 +1,11 @@
+package service
+
+import (
+	"context"
+	"time"
+)
+
+type CacheI interface {
+	Get(ctx context.Context, key string) ([]byte, bool, error)
+	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+}

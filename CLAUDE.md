@@ -17,6 +17,10 @@
     - Запуск: `docker run --rm -d --name spine-test-pg -e POSTGRES_USER=spine -e POSTGRES_PASSWORD=spine -e POSTGRES_DB=spine -p 55433:5432 postgres:17`
     - DSN (`TEST_PG_DSN` / `PG_DSN`): `postgres://spine:spine@localhost:55433/spine?sslmode=disable`
     - Остановка после тестов: `docker stop spine-test-pg`
+  - **Redis 8 (Docker, одноразовый для `go test` кэша и локального `core`):**
+    - Запуск: `docker run --rm -d --name spine-test-redis -m 64m -p 56379:6379 redis:8.10.3-alpine redis-server --save "" --appendonly no --maxmemory 40mb --maxmemory-policy allkeys-lru`
+    - Адрес (`TEST_REDIS_ADDR` / `REDIS_ADDR`): `127.0.0.1:56379`
+    - Остановка после тестов: `docker stop spine-test-redis`
   - **Локальный запуск на хосте (macOS):**
     - Wildcard DNS `*.dev.local` (включая `*.spine.dev.local`) через `/etc/resolver/dev.local` + `dnsmasq` уже резолвится в `127.0.0.1`.
     - `spine-core`: `PG_DSN=postgres://spine:spine@localhost:55433/spine?sslmode=disable JWT_SECRET=spine-local-test-secret ROUTER_TOKEN=spine-local-router-token SPINE_DOMAIN=spine.dev.local HTTP_PORT=9090 GRPC_PORT=5050 SYSTEM_PORT=3003 go run ./cmd/core` (первый админ при пустой БД: `admin` / `spine-local-admin`).

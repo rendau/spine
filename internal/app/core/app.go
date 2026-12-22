@@ -33,6 +33,7 @@ import (
 	domainUsrServiceP "github.com/rendau/spine/internal/domain/usr/service"
 	handlerGrpcP "github.com/rendau/spine/internal/handler/grpc"
 	handlerMcpP "github.com/rendau/spine/internal/handler/mcp"
+	serviceCacheServiceP "github.com/rendau/spine/internal/service/cache/service"
 	serviceK8sServiceP "github.com/rendau/spine/internal/service/k8s/service"
 	servicePrometheusServiceP "github.com/rendau/spine/internal/service/prometheus/service"
 	serviceRouterhubServiceP "github.com/rendau/spine/internal/service/routerhub/service"
@@ -52,6 +53,7 @@ type App struct {
 	globalTracerCloser io.Closer
 
 	pgpool          *pgxpool.Pool
+	cacheService    *serviceCacheServiceP.Service
 	snapshotService *serviceSnapshotServiceP.Service
 	oauthUsecase    *usecaseOauthP.Usecase
 
@@ -143,8 +145,20 @@ func (a *App) Init() {
 	routerUsecase := usecaseRouterP.New(routerHubService, a.snapshotService, sessionService)
 	routerHandler := handlerGrpcP.NewRouter(routerUsecase)
 
+	// cache (optional redis)
+	var promCache servicePrometheusServiceP.CacheI
+	if configCore.Conf.RedisAddr != "" {
+		a.cacheService = serviceCacheServiceP.New(
+			configCore.Conf.RedisAddr,
+			configCore.Conf.RedisDB,
+			configCore.Conf.RedisPassword,
+		)
+		promCache = a.cacheService
+		slog.Info("redis cache enabled", "addr", configCore.Conf.RedisAddr, "db", configCore.Conf.RedisDB)
+	}
+
 	// monitoring (prometheus)
-	promService := servicePrometheusServiceP.New(configCore.Conf.PrometheusUrl)
+	promService := servicePrometheusServiceP.New(configCore.Conf.PrometheusUrl, promCache)
 	monitoringUsecase := usecaseMonitoringP.New(promService, svcService, sessionService)
 	monitoringHandler := handlerGrpcP.NewMonitoring(monitoringUsecase)
 
@@ -374,6 +388,10 @@ func (a *App) Exit() {
 
 	if a.globalTracerCloser != nil {
 		_ = a.globalTracerCloser.Close()
+	}
+
+	if a.cacheService != nil {
+		_ = a.cacheService.Close()
 	}
 
 	if a.pgpool != nil {

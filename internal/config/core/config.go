@@ -21,6 +21,10 @@ var Conf = struct {
 
 	PgDsn string `env:"PG_DSN"`
 
+	RedisAddr     string `env:"REDIS_ADDR"`
+	RedisDB       int    `env:"REDIS_DB" envDefault:"0"`
+	RedisPassword string `env:"REDIS_PASSWORD"`
+
 	JwtSecret   string `env:"JWT_SECRET"`
 	RouterToken string `env:"ROUTER_TOKEN"`
 
