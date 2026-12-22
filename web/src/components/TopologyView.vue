@@ -36,10 +36,17 @@ const colorMode = ref<ColorMode>('health')
 const labelMode = ref<LabelMode>('auto')
 const layoutMode = ref<LayoutMode>('flow')
 const hideLowTraffic = ref(false)
+const onlyProblems = ref(false)
 const egoFocusNode = ref('')
 const egoHops = ref<1 | 2>(1)
 const flowPaused = ref(false)
 const graphExpanded = ref(false)
+
+// Поиск сервиса на панели графа
+const graphSearch = ref('')
+const graphSearchOpen = ref(false)
+const graphSearchIdx = ref(0)
+const graphSearchWrapRef = ref<HTMLDivElement | null>(null)
 
 const loading = ref(false)
 const loadError = ref('')
@@ -61,9 +68,9 @@ const selectedMethod = ref<MonitoringMethodStat | null>(null)
 const hoveredNode = ref('')
 const hoveredEdgeKey = ref('')
 
-// Pan / Zoom и ручное перетаскивание узлов на графе
+// Pan / Zoom в координатах корневого viewBox и ручное перетаскивание узлов
 const zoom = ref(1)
-const pan = reactive({ x: 0, y: 0 })
+const cam = reactive({ x: 0, y: 0 })
 const nodeOffsets = reactive<Record<string, { dx: number; dy: number }>>({})
 
 const svgRef = ref<SVGSVGElement | null>(null)
@@ -142,6 +149,9 @@ function readUrlState() {
   if (lay === 'flow' || lay === 'hubs' || lay === 'ego') {
     layoutMode.value = lay
   }
+  if (sp.get('problems') === '1') {
+    onlyProblems.value = true
+  }
   const c = sp.get('caller') || ''
   const t = sp.get('target') || ''
   const p = sp.get('protocol') || ''
@@ -178,6 +188,7 @@ function syncUrlState() {
   if (windowVal.value !== '1h') sp.set('window', windowVal.value)
   if (rateUnit.value !== 'rpm') sp.set('unit', rateUnit.value)
   if (layoutMode.value !== 'flow') sp.set('layout', layoutMode.value)
+  if (onlyProblems.value) sp.set('problems', '1')
   if (selectedCaller.value && selectedTarget.value) {
     sp.set('caller', selectedCaller.value)
     sp.set('target', selectedTarget.value)
@@ -349,8 +360,11 @@ function setUnit(u: RateUnit) {
 }
 
 function scrollToInspector() {
+  if (graphExpanded.value) {
+    graphExpanded.value = false
+  }
   void nextTick(() => {
-    inspectorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    inspectorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
 
@@ -756,11 +770,38 @@ function buildArrowPolygon(tipX: number, tipY: number, dstSide: PortSide): strin
   return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + px).toFixed(1)},${(baseY + py).toFixed(1)} ${(baseX - px).toFixed(1)},${(baseY - py).toFixed(1)}`
 }
 
-const filteredTopologyEdges = computed<MonitoringEdge[]>(() => {
+function isProblemEdge(e: MonitoringEdge): boolean {
+  return e.error_rps > 0 || e.error_rate >= 0.01 || e.p95_upstream_ms >= 1000
+}
+
+const problemEdgesCount = computed<number>(() => {
   const raw = topology.value?.edges || []
-  if (!hideLowTraffic.value) return raw
-  return raw.filter((e) => e.rps * 60 >= 0.1 || e.error_rate >= 0.05)
+  return raw.filter((e) => isProblemEdge(e)).length
 })
+
+const filteredTopologyEdges = computed<MonitoringEdge[]>(() => {
+  let list = topology.value?.edges || []
+  if (hideLowTraffic.value) {
+    list = list.filter((e) => e.rps * 60 >= 0.1 || e.error_rate >= 0.05)
+  }
+  if (onlyProblems.value) {
+    list = list.filter((e) => isProblemEdge(e))
+  }
+  return list
+})
+
+function toggleOnlyProblems() {
+  onlyProblems.value = !onlyProblems.value
+  fitGraphView()
+  syncUrlState()
+}
+
+function resetGraphFilters() {
+  onlyProblems.value = false
+  hideLowTraffic.value = false
+  fitGraphView()
+  syncUrlState()
+}
 
 const sortedActiveServiceNames = computed<string[]>(() => {
   const counts = new Map<string, { deg: number; rps: number }>()
@@ -781,6 +822,126 @@ const sortedActiveServiceNames = computed<string[]>(() => {
     return cy.deg - cx.deg || cy.rps - cx.rps || x.localeCompare(y)
   })
 })
+
+const activeEgoCenter = computed<string>(() => {
+  const activeSet = new Set(sortedActiveServiceNames.value)
+  if (egoFocusNode.value && activeSet.has(egoFocusNode.value)) {
+    return egoFocusNode.value
+  }
+  if (selectedNode.value && activeSet.has(selectedNode.value)) {
+    return selectedNode.value
+  }
+  return sortedActiveServiceNames.value[0] || ''
+})
+
+interface PhysColBox {
+  x: number
+  w: number
+  cards: DagNodeView[]
+}
+
+function buildGapCorridorWaypoints(
+  inputEdges: MonitoringEdge[],
+  colByNode: Map<string, number>,
+  physCols: PhysColBox[],
+  nodeByName: Map<string, DagNodeView>,
+  headerH: number,
+  canvasHeight: number,
+): Map<string, Array<{ x: number; y: number }>> {
+  const res = new Map<string, Array<{ x: number; y: number }>>()
+  if (physCols.length <= 2) return res
+
+  const gapsByCol: number[][] = physCols.map((col) => {
+    const sorted = [...col.cards].sort((a, b) => a.y - b.y)
+    if (sorted.length === 0) return []
+    const gaps: number[] = [Math.max(headerH + 10, sorted[0]!.y - 14)]
+    for (let k = 0; k < sorted.length - 1; k++) {
+      const upper = sorted[k]!
+      const lower = sorted[k + 1]!
+      const space = lower.y - (upper.y + upper.h)
+      if (space >= 10) {
+        gaps.push(upper.y + upper.h + space / 2)
+      }
+    }
+    const last = sorted[sorted.length - 1]!
+    gaps.push(Math.min(canvasHeight - 12, last.y + last.h + 14))
+    return gaps
+  })
+
+  const slotUsage = new Map<string, number>()
+  const sortedEdges = [...inputEdges].sort((a, b) => b.rps - a.rps)
+
+  for (const e of sortedEdges) {
+    if (e.caller === e.target) continue
+    const c1 = colByNode.get(e.caller)
+    const c2 = colByNode.get(e.target)
+    if (c1 === undefined || c2 === undefined || c2 - c1 <= 1) continue
+
+    const src = nodeByName.get(e.caller)
+    const dst = nodeByName.get(e.target)
+    if (!src || !dst) continue
+
+    const p1x = src.x + src.w
+    const p1y = src.y + src.h / 2
+    const p2x = dst.x
+    const p2y = dst.y + dst.h / 2
+    if (p2x <= p1x + 24) continue
+
+    let needsDetour = false
+    for (let mc = c1 + 1; mc < c2; mc++) {
+      const col = physCols[mc]!
+      const midX = col.x + col.w / 2
+      const t = (midX - p1x) / (p2x - p1x)
+      const idealY = p1y + (p2y - p1y) * t
+      if (col.cards.some((card) => idealY >= card.y - 8 && idealY <= card.y + card.h + 8)) {
+        needsDetour = true
+        break
+      }
+    }
+    if (!needsDetour) continue
+
+    const wps: Array<{ x: number; y: number }> = []
+    let prevY = p1y
+    for (let mc = c1 + 1; mc < c2; mc++) {
+      const col = physCols[mc]!
+      const gaps = gapsByCol[mc]!
+      const midX = col.x + col.w / 2
+      const t = (midX - p1x) / (p2x - p1x)
+      const idealY = p1y + (p2y - p1y) * t
+
+      let chosenY = idealY
+      if (gaps.length > 0) {
+        const hitsCard = col.cards.some(
+          (card) => idealY >= card.y - 8 && idealY <= card.y + card.h + 8,
+        )
+        if (hitsCard || wps.length > 0) {
+          let bestGap = gaps[0]!
+          let bestScore = Number.POSITIVE_INFINITY
+          for (const g of gaps) {
+            const score = Math.abs(g - idealY) * 0.62 + Math.abs(g - prevY) * 0.38
+            if (score < bestScore) {
+              bestScore = score
+              bestGap = g
+            }
+          }
+          const slotKey = `${mc}:${Math.round(bestGap)}`
+          const used = slotUsage.get(slotKey) || 0
+          slotUsage.set(slotKey, used + 1)
+          const laneOffset = ((used % 3) - 1) * 3.2
+          chosenY = bestGap + laneOffset
+        }
+      }
+      prevY = chosenY
+      wps.push({ x: midX, y: chosenY })
+    }
+
+    if (wps.length > 0) {
+      res.set(edgeKeyOf(e.caller, e.target, e.protocol), wps)
+    }
+  }
+
+  return res
+}
 
 const dagLayout = computed(() => {
   const edges = filteredTopologyEdges.value
@@ -1144,7 +1305,8 @@ const dagLayout = computed(() => {
     const maxRps = Math.max(...valid.map((e) => e.rps), 0.0001)
     const logMax = Math.log1p(maxRps * 3600)
     const rpsSorted = [...valid].map((e) => e.rps).sort((a, b) => b - a)
-    const autoRpsCutoff = valid.length > 16 ? (rpsSorted[11] ?? 0) : 0
+    const autoTopIdx = valid.length > 32 ? 7 : 11
+    const autoRpsCutoff = valid.length > 14 ? (rpsSorted[autoTopIdx] ?? 0) : 0
 
     const links: DagEdgeView[] = valid.map((e) => {
       const ek = edgeKeyOf(e.caller, e.target, e.protocol)
@@ -1266,7 +1428,10 @@ const dagLayout = computed(() => {
       const labelText = `${fmtRate(e.rps, true)}${latPart}`
       const labelW = Math.max(Math.round(labelText.length * 6.5 + 18), 78)
 
-      const important = forceShowLabels || e.error_rate >= 0.01 || e.rps >= autoRpsCutoff
+      const important =
+        forceShowLabels ||
+        e.error_rate >= (valid.length > 32 ? 0.05 : 0.01) ||
+        e.rps >= autoRpsCutoff
       const showLabel =
         labelMode.value === 'all' ? true : labelMode.value === 'none' ? false : important
 
@@ -1292,7 +1457,23 @@ const dagLayout = computed(() => {
       }
     })
 
-    // Анти-коллизия капсул подписей на дугах
+    // Анти-коллизия капсул подписей с карточками сервисов и между собой
+    for (const lnk of links) {
+      for (const nd of allNodes) {
+        if (
+          Math.abs(lnk.labelX - (nd.x + nd.w / 2)) < (lnk.labelW + nd.w) / 2 + 4 &&
+          Math.abs(lnk.labelY - (nd.y + nd.h / 2)) < nd.h / 2 + 12
+        ) {
+          const toTop = Math.abs(lnk.labelY - (nd.y - 13))
+          const toBot = Math.abs(nd.y + nd.h + 13 - lnk.labelY)
+          lnk.labelY =
+            toTop <= toBot
+              ? Math.max(headerH + 12, nd.y - 13)
+              : Math.min(canvasHeight - 14, nd.y + nd.h + 13)
+        }
+      }
+    }
+
     for (let pass = 0; pass < 4; pass++) {
       for (let i = 0; i < links.length; i++) {
         const a = links[i]!
@@ -1318,7 +1499,7 @@ const dagLayout = computed(() => {
 
   const allNames = Array.from(accMap.keys())
 
-  // ── РЕЖИМ 1: Умный Поток (Ролевой DAG + Зона Хабов + Коридоры + Островки) ──
+  // ── РЕЖИМ 1: Умный Поток (Альбомная многоколоночная раскладка без вертикальных башен) ──
   if (layoutMode.value === 'flow') {
     const { comps } = splitConnectedComponents(allNames, edges)
     const mainNames: string[] = []
@@ -1364,204 +1545,260 @@ const dagLayout = computed(() => {
     for (const n of mainNames) calcDepth(n)
 
     const maxLayer = Math.max(...Array.from(depthMemo.values()), mainNames.length > 1 ? 1 : 0)
-    const layerBy = new Map<string, number>()
+    const rawLayers: string[][] = Array.from({ length: maxLayer + 1 }, () => [])
     for (const n of mainNames) {
       const a = accMap.get(n)!
       let l = depthMemo.get(n) || 0
       if (isHubSet.has(n) && a.outCount === 0) {
         l = maxLayer
       }
-      layerBy.set(n, l)
+      rawLayers[l]!.push(n)
     }
 
-    interface ColSlot {
-      kind: 'node' | 'dummy'
-      id: string
-    }
-    const colItems: ColSlot[][] = Array.from({ length: maxLayer + 1 }, () => [])
-    for (const n of mainNames) {
-      colItems[layerBy.get(n)!]!.push({ kind: 'node', id: n })
-    }
+    // Целевая высота колонки под альбомную пропорцию (~1.9 : 1)
+    const maxRowsPerCol = Math.max(
+      7,
+      Math.min(13, Math.round(Math.sqrt(Math.max(mainNames.length, 1) * 2.15))),
+    )
 
-    const dummyChainByEdge = new Map<string, string[]>()
-    for (const e of mainEdges) {
-      if (e.caller === e.target || backPairs.has(pairKeyOf(e.caller, e.target))) continue
-      const ek = edgeKeyOf(e.caller, e.target, e.protocol)
-      const l1 = layerBy.get(e.caller)!
-      const l2 = layerBy.get(e.target)!
-      if (l2 - l1 > 1) {
-        const chain: string[] = []
-        for (let ml = l1 + 1; ml < l2; ml++) {
-          const did = `dummy:${ek}:${ml}`
-          colItems[ml]!.push({ kind: 'dummy', id: did })
-          chain.push(did)
+    interface LogicalGroup {
+      role: 'entry' | 'mid' | 'sink'
+      nodes: string[]
+    }
+    const logicalGroups: LogicalGroup[] = []
+    if (maxLayer === 0) {
+      logicalGroups.push({ role: 'mid', nodes: rawLayers[0] || [] })
+    } else {
+      if ((rawLayers[0] || []).length > 0) {
+        logicalGroups.push({ role: 'entry', nodes: rawLayers[0]! })
+      }
+      // Уплотняем соседние малочисленные промежуточные слои (по 1–4 сервиса), чтобы не плодить пустые столбцы
+      let midBuf: string[] = []
+      const mergeCap = Math.max(6, maxRowsPerCol - 2)
+      for (let l = 1; l < maxLayer; l++) {
+        const cur = rawLayers[l] || []
+        if (cur.length === 0) continue
+        if (midBuf.length > 0 && midBuf.length + cur.length <= mergeCap) {
+          midBuf.push(...cur)
+        } else {
+          if (midBuf.length > 0) logicalGroups.push({ role: 'mid', nodes: midBuf })
+          midBuf = [...cur]
         }
-        dummyChainByEdge.set(ek, chain)
+      }
+      if (midBuf.length > 0) logicalGroups.push({ role: 'mid', nodes: midBuf })
+      if ((rawLayers[maxLayer] || []).length > 0) {
+        logicalGroups.push({ role: 'sink', nodes: rawLayers[maxLayer]! })
       }
     }
 
-    for (const col of colItems) {
-      col.sort((a, b) => {
-        if (a.kind !== b.kind) return a.kind === 'node' ? -1 : 1
-        if (a.kind === 'node' && b.kind === 'node') {
-          const ha = isHubSet.has(a.id) ? 1 : 0
-          const hb = isHubSet.has(b.id) ? 1 : 0
-          if (ha !== hb) return hb - ha
-          const na = accMap.get(a.id)!
-          const nb = accMap.get(b.id)!
-          return nb.inRps + nb.outRps - (na.inRps + na.outRps) || a.id.localeCompare(b.id)
+    interface FlowPhysCol {
+      groupIdx: number
+      subIdx: number
+      subCnt: number
+      role: 'entry' | 'mid' | 'sink'
+      nodes: string[]
+    }
+    const physCols: FlowPhysCol[] = []
+    logicalGroups.forEach((grp, gi) => {
+      const subCnt = Math.max(1, Math.ceil(grp.nodes.length / maxRowsPerCol))
+      const sorted = [...grp.nodes].sort((a, b) => {
+        // Тупиковые листья ставим в левые подколонки слоя, транзитные сервисы — в правые (ближе к следующему слою)
+        const outA = forwardAdj.get(a)?.size || 0
+        const outB = forwardAdj.get(b)?.size || 0
+        if (subCnt > 1 && (outA > 0) !== (outB > 0)) {
+          return outA > 0 ? 1 : -1
         }
-        return 0
+        const ha = isHubSet.has(a) ? 1 : 0
+        const hb = isHubSet.has(b) ? 1 : 0
+        if (ha !== hb) return hb - ha
+        const na = accMap.get(a)!
+        const nb = accMap.get(b)!
+        return outA - outB || nb.inRps + nb.outRps - (na.inRps + na.outRps) || a.localeCompare(b)
       })
-    }
+      const perSub = Math.ceil(sorted.length / subCnt)
+      for (let s = 0; s < subCnt; s++) {
+        const chunk = sorted.slice(s * perSub, (s + 1) * perSub)
+        if (chunk.length > 0) {
+          physCols.push({ groupIdx: gi, subIdx: s, subCnt, role: grp.role, nodes: chunk })
+        }
+      }
+    })
 
-    const segNeighbors = new Map<string, Array<{ nb: string; w: number }>>()
-    const addSeg = (u: string, v: string, w: number) => {
-      if (!segNeighbors.has(u)) segNeighbors.set(u, [])
-      if (!segNeighbors.has(v)) segNeighbors.set(v, [])
-      segNeighbors.get(u)!.push({ nb: v, w })
-      segNeighbors.get(v)!.push({ nb: u, w })
+    // Барицентрическая сортировка по вертикали внутри каждой физической колонки для минимизации перехлёстов дуг
+    const adjWeights = new Map<string, Array<{ nb: string; w: number }>>()
+    const addWeight = (u: string, v: string, w: number) => {
+      if (!adjWeights.has(u)) adjWeights.set(u, [])
+      adjWeights.get(u)!.push({ nb: v, w })
     }
     for (const e of mainEdges) {
       if (e.caller === e.target || backPairs.has(pairKeyOf(e.caller, e.target))) continue
-      const ek = edgeKeyOf(e.caller, e.target, e.protocol)
       const w = 1 + Math.log1p(e.rps * 60)
-      const chain = dummyChainByEdge.get(ek)
-      if (!chain) {
-        addSeg(e.caller, e.target, w)
-      } else {
-        let prev = e.caller
-        for (const did of chain) {
-          addSeg(prev, did, w * 1.4)
-          prev = did
-        }
-        addSeg(prev, e.target, w * 1.4)
-      }
+      addWeight(e.caller, e.target, w)
+      addWeight(e.target, e.caller, w)
     }
 
-    const itemPos = new Map<string, number>()
-    const refreshPos = () => {
-      for (const col of colItems) {
-        const denom = Math.max(col.length - 1, 1)
-        col.forEach((it, idx) => {
-          itemPos.set(it.id, col.length === 1 ? 0.5 : idx / denom)
+    const normY = new Map<string, number>()
+    const refreshNormY = () => {
+      for (const col of physCols) {
+        const denom = Math.max(col.nodes.length - 1, 1)
+        col.nodes.forEach((n, idx) => {
+          normY.set(n, col.nodes.length === 1 ? 0.5 : idx / denom)
         })
       }
     }
-    refreshPos()
+    refreshNormY()
 
-    for (let sw = 0; sw < 8; sw++) {
+    for (let sw = 0; sw < 6; sw++) {
       const ltr = sw % 2 === 0
-      const startL = ltr ? 1 : maxLayer - 1
-      const endL = ltr ? maxLayer : 0
-      const stepL = ltr ? 1 : -1
-      for (let l = startL; ltr ? l <= endL : l >= endL; l += stepL) {
-        const col = colItems[l]!
+      const startC = ltr ? 1 : physCols.length - 2
+      const endC = ltr ? physCols.length - 1 : 0
+      const stepC = ltr ? 1 : -1
+      for (let ci = startC; ltr ? ci <= endC : ci >= endC; ci += stepC) {
+        const col = physCols[ci]
+        if (!col) continue
         const bary = new Map<string, number>()
-        col.forEach((it, idx) => {
-          const nbs = segNeighbors.get(it.id) || []
+        col.nodes.forEach((n, idx) => {
+          const nbs = adjWeights.get(n) || []
           let ws = 0
           let wt = 0
           for (const seg of nbs) {
-            const p = itemPos.get(seg.nb)
+            const p = normY.get(seg.nb)
             if (p !== undefined) {
               ws += p * seg.w
               wt += seg.w
             }
           }
-          bary.set(it.id, wt > 0 ? ws / wt : idx / Math.max(col.length, 1))
+          bary.set(n, wt > 0 ? ws / wt : idx / Math.max(col.nodes.length, 1))
         })
-        col.sort((a, b) => (bary.get(a.id) || 0) - (bary.get(b.id) || 0))
-        refreshPos()
+        col.nodes.sort((a, b) => (bary.get(a) || 0) - (bary.get(b) || 0))
+        refreshNormY()
       }
     }
 
-    const numCols = colItems.length
-    const colGap = numCols <= 2 ? 230 : numCols === 3 ? 170 : 140
-    const padX = 34
+    const padX = 36
     const headerH = 48
     const rowGap = 16
-    const dummyH = 18
+    const subColGap = 86
+    const interLayerGap =
+      physCols.length <= 2 ? 220 : physCols.length <= 4 ? 160 : physCols.length <= 6 ? 132 : 118
 
-    const colHeights = colItems.map((col) => {
+    const colXList: number[] = []
+    const colWList: number[] = []
+    let runX = padX
+    physCols.forEach((col, ci) => {
+      if (ci > 0) {
+        const prev = physCols[ci - 1]!
+        runX += prev.groupIdx === col.groupIdx ? subColGap : interLayerGap
+      }
+      const hasHub = col.nodes.some((n) => isHubSet.has(n))
+      const cw = hasHub ? HUB_W : NODE_W
+      colXList.push(runX)
+      colWList.push(cw)
+      runX += cw
+    })
+
+    const staggerStep = Math.round((NODE_H + rowGap) * 0.48)
+    const colHeights = physCols.map((col) => {
       let h = 0
-      col.forEach((it, idx) => {
-        if (idx > 0) h += it.kind === 'dummy' ? 8 : rowGap
-        h += it.kind === 'dummy' ? dummyH : isHubSet.has(it.id) ? HUB_H : NODE_H
+      col.nodes.forEach((n, idx) => {
+        if (idx > 0) h += rowGap
+        h += isHubSet.has(n) ? HUB_H : NODE_H
       })
-      return h
+      const stagger = col.subCnt > 1 && col.subIdx % 2 === 1 ? staggerStep : 0
+      return h + stagger
     })
 
-    const mainBodyH = Math.max(240, Math.max(...colHeights, 180) + 40)
-    const width = Math.max(840, padX * 2 + numCols * HUB_W + Math.max(0, numCols - 1) * colGap)
+    const mainBodyH = Math.max(240, Math.max(...colHeights, 180) + 44)
+    const width = Math.max(840, runX + padX)
 
-    const layerHeaders = colItems.map((_, idx) => {
-      const cx = padX + idx * (HUB_W + colGap) + NODE_W / 2
-      let label = `БИЗНЕС-СЛОЙ ${idx}`
-      if (numCols === 1) label = 'СЕРВИСЫ'
-      else if (idx === 0) label = 'ТОЧКИ ВХОДА / ИНИЦИАТОРЫ'
-      else if (idx === numCols - 1) label = 'ЦЕНТРАЛЬНЫЕ ХАБЫ И СТОКИ'
-      else if (numCols === 3) label = 'БИЗНЕС-СЕРВИСЫ'
-      return { x: cx, y: 22, label }
-    })
+    // Единый заголовок по центру каждой логической группы колонок
+    const midGroupIndices = logicalGroups
+      .map((g, gi) => (g.role === 'mid' ? gi : -1))
+      .filter((gi) => gi >= 0)
+
+    const layerHeaders = logicalGroups
+      .map((grp, gi) => {
+        const matchingIndices = physCols
+          .map((c, ci) => (c.groupIdx === gi ? ci : -1))
+          .filter((ci) => ci >= 0)
+        if (matchingIndices.length === 0) return null
+        const firstCi = matchingIndices[0]!
+        const lastCi = matchingIndices[matchingIndices.length - 1]!
+        const leftEdge = colXList[firstCi]!
+        const rightEdge = colXList[lastCi]! + colWList[lastCi]!
+        const cx = (leftEdge + rightEdge) / 2
+
+        let label = 'СЕРВИСЫ'
+        if (logicalGroups.length === 1) {
+          label = 'СЕРВИСЫ'
+        } else if (grp.role === 'entry') {
+          label = 'ТОЧКИ ВХОДА / ИНИЦИАТОРЫ'
+        } else if (grp.role === 'sink') {
+          label = 'ЦЕНТРАЛЬНЫЕ ХАБЫ И СТОКИ'
+        } else if (midGroupIndices.length === 1) {
+          label = 'БИЗНЕС-СЕРВИСЫ'
+        } else {
+          label = `БИЗНЕС-СЛОЙ ${midGroupIndices.indexOf(gi) + 1}`
+        }
+        return { x: cx, y: 22, label }
+      })
+      .filter((x): x is { x: number; y: number; label: string } => x !== null)
 
     const nodeViews: DagNodeView[] = []
     const nodeByName = new Map<string, DagNodeView>()
-    const dummyCoords = new Map<string, { x: number; y: number }>()
+    const colByNode = new Map<string, number>()
+    const physColBoxes: PhysColBox[] = []
     const zones: DagZoneView[] = []
-    const rightHubBaseBoxes: Array<{ x: number; y: number; h: number }> = []
+    const rightHubBaseBoxes: Array<{ x: number; y: number; w: number; h: number }> = []
 
-    colItems.forEach((col, ci) => {
-      const totalH = colHeights[ci]!
-      let curY = headerH + (mainBodyH - totalH) / 2
-      const baseX = padX + ci * (HUB_W + colGap)
+    physCols.forEach((col, ci) => {
+      const stagger = col.subCnt > 1 && col.subIdx % 2 === 1 ? staggerStep : 0
+      const rawH = colHeights[ci]! - stagger
+      let curY = headerH + (mainBodyH - rawH) / 2 + (col.subCnt > 1 ? (stagger - staggerStep / 2) : 0)
+      curY = Math.max(headerH + 14, curY)
+      const baseX = colXList[ci]!
+      const colW = colWList[ci]!
+      const cardsInCol: DagNodeView[] = []
 
-      col.forEach((it, idx) => {
-        if (idx > 0) curY += it.kind === 'dummy' ? 8 : rowGap
-        if (it.kind === 'dummy') {
-          dummyCoords.set(it.id, { x: baseX + NODE_W / 2, y: curY + dummyH / 2 })
-          curY += dummyH
-        } else {
-          const hub = isHubSet.has(it.id)
-          const acc = accMap.get(it.id)!
-          const nv = makeNodeView(
-            it.id,
-            baseX,
-            curY,
-            ci,
-            hub,
-            hub ? `HUB · ${acc.callers.size}` : '',
-          )
-          if (hub && ci === numCols - 1) {
-            rightHubBaseBoxes.push({ x: baseX, y: curY, h: nv.h })
-          }
-          nodeViews.push(nv)
-          nodeByName.set(it.id, nv)
-          curY += nv.h
+      col.nodes.forEach((id, idx) => {
+        if (idx > 0) curY += rowGap
+        const hub = isHubSet.has(id)
+        const acc = accMap.get(id)!
+        const cardX = hub ? baseX : baseX + (colW - NODE_W) / 2
+        const nv = makeNodeView(
+          id,
+          cardX,
+          curY,
+          ci,
+          hub,
+          hub ? `HUB · ${acc.callers.size}` : '',
+        )
+        if (hub && col.role === 'sink') {
+          rightHubBaseBoxes.push({ x: cardX, y: curY, w: nv.w, h: nv.h })
         }
+        nodeViews.push(nv)
+        cardsInCol.push(nv)
+        nodeByName.set(id, nv)
+        colByNode.set(id, ci)
+        curY += nv.h
       })
+
+      physColBoxes.push({ x: baseX, w: colW, cards: cardsInCol })
     })
 
     if (rightHubBaseBoxes.length > 0) {
       const minY = Math.min(...rightHubBaseBoxes.map((b) => b.y)) - 26
       const maxY = Math.max(...rightHubBaseBoxes.map((b) => b.y + b.h)) + 11
       const minX = Math.min(...rightHubBaseBoxes.map((b) => b.x)) - 11
+      const maxX = Math.max(...rightHubBaseBoxes.map((b) => b.x + b.w)) + 11
       zones.push({
         x: minX,
         y: minY,
-        w: HUB_W + 22,
+        w: maxX - minX,
         h: maxY - minY,
         label: 'ЯДРО (ОБЩИЕ СЕРВИСЫ)',
         color: '#f59e0b',
       })
-    }
-
-    const waypointsByEdge = new Map<string, Array<{ x: number; y: number }>>()
-    for (const [ek, chain] of dummyChainByEdge.entries()) {
-      waypointsByEdge.set(
-        ek,
-        chain.map((did) => dummyCoords.get(did)!),
-      )
     }
 
     let totalHeight = headerH + mainBodyH
@@ -1597,6 +1834,15 @@ const dagLayout = computed(() => {
       totalHeight = islandTop + zoneH + 18
     }
 
+    const waypointsByEdge = buildGapCorridorWaypoints(
+      mainEdges,
+      colByNode,
+      physColBoxes,
+      nodeByName,
+      headerH,
+      headerH + mainBodyH,
+    )
+
     const links = buildDynamicLinks(
       edges,
       nodeByName,
@@ -1617,7 +1863,7 @@ const dagLayout = computed(() => {
     }
   }
 
-  // ── РЕЖИМ 2: Хабы в центре («Созвездия» / Hub-and-Spoke) ──
+  // ── РЕЖИМ 2: Хабы в центре («Созвездия» без наложений карточек) ──
   if (layoutMode.value === 'hubs') {
     const { comps, undir } = splitConnectedComponents(allNames, edges)
     const mainNames: string[] = []
@@ -1647,37 +1893,36 @@ const dagLayout = computed(() => {
     const hubSet = new Set(hubs.map((h) => h.name))
     hubs.sort((a, b) => a.flowDir - b.flowDir)
 
-    const baseW = mainNames.length > 25 ? 1340 : 1140
-    const baseH = mainNames.length > 25 ? 800 : 620
+    const baseW = mainNames.length > 25 ? 1480 : 1160
+    const baseH = mainNames.length > 25 ? 880 : 640
     const cx = baseW / 2
     const cy = baseH / 2
 
     const coords = new Map<string, { x: number; y: number }>()
-    const scaleK = Math.max(1, Math.sqrt(mainNames.length / 15))
-    const rx = (hubs.length <= 2 ? 210 : 255) * scaleK
-    const ry = (hubs.length <= 2 ? 50 : 155) * scaleK
+    const scaleK = Math.max(1, Math.sqrt(mainNames.length / 18))
 
-    hubs.forEach((h, i) => {
-      let hx = cx
-      let hy = cy
-      if (hubs.length === 2) {
-        hx = cx + (i === 0 ? -rx : rx)
-      } else if (hubs.length === 3) {
-        const pts: Array<[number, number]> = [
-          [cx - rx, cy - 55],
-          [cx - rx * 0.4, cy + 120],
-          [cx + rx * 0.95, cy - 10],
-        ]
-        hx = pts[i]![0]
-        hy = pts[i]![1]
-      } else if (hubs.length > 3) {
-        const t = i / (hubs.length - 1)
-        hx = cx + (t - 0.5) * rx * 2.15
-        const alt = (i % 2 === 0 ? -1 : 1) * (i === 0 || i === hubs.length - 1 ? 0.55 : 1)
-        hy = cy + alt * ry
-      }
-      coords.set(h.name, { x: hx, y: hy })
-    })
+    if (hubs.length === 1) {
+      coords.set(hubs[0]!.name, { x: cx, y: cy })
+    } else if (hubs.length <= 3) {
+      const rx = 250 * scaleK
+      hubs.forEach((h, i) => {
+        const t = i / (hubs.length - 1) - 0.5
+        const hy = hubs.length === 3 ? cy + (i === 1 ? 125 : -65) : cy
+        coords.set(h.name, { x: cx + t * rx * 2, y: hy })
+      })
+    } else {
+      // Двухрядная сетка созвездий под альбомный экран 16:10
+      const cols = Math.ceil(hubs.length / 2)
+      const stepX = 275 * scaleK
+      const rowOffset = 175 * scaleK
+      hubs.forEach((h, i) => {
+        const row = i % 2
+        const col = Math.floor(i / 2)
+        const hx = cx + (col - (cols - 1) / 2) * stepX + (row === 1 ? 52 : -52)
+        const hy = cy + (row === 0 ? -rowOffset : rowOffset)
+        coords.set(h.name, { x: hx, y: hy })
+      })
+    }
 
     const bridges = mainNames.filter((n) => !hubSet.has(n) && (undir.get(n)?.size || 0) >= 2)
     const leaves = mainNames.filter((n) => !hubSet.has(n) && (undir.get(n)?.size || 0) <= 1)
@@ -1688,10 +1933,12 @@ const dagLayout = computed(() => {
         if (nbs.length > 0) {
           const mx = nbs.reduce((s, nb) => s + coords.get(nb)!.x, 0) / nbs.length
           const my = nbs.reduce((s, nb) => s + coords.get(nb)!.y, 0) / nbs.length
-          const jitterY = ((idx % 3) - 1) * 68
-          const pushOut = nbs.length === 1 ? 190 : 0
-          const dirX = mx >= cx ? 1 : -1
-          coords.set(n, { x: mx + pushOut * dirX, y: my + jitterY })
+          const goldenAng = idx * 2.39996
+          const rad = nbs.length === 1 ? 195 : 78 + (idx % 3) * 42
+          coords.set(n, {
+            x: mx + Math.cos(goldenAng) * rad,
+            y: my + Math.sin(goldenAng) * rad * 0.74,
+          })
         }
       })
     }
@@ -1708,6 +1955,7 @@ const dagLayout = computed(() => {
       leavesByParent.get(parent)!.push(n)
     }
 
+    // Концентрические веерные ярусы вокруг каждого ядра, чтобы десятки спутников не слипались на одной дуге
     for (const [parent, list] of leavesByParent.entries()) {
       const p = coords.get(parent) || { x: cx, y: cy }
       let vx = p.x - cx
@@ -1717,14 +1965,23 @@ const dagLayout = computed(() => {
         vy = 0
       }
       const baseAngle = Math.atan2(vy, vx)
-      const spread = Math.min(Math.PI * 0.78, Math.max(0.42, (list.length - 1) * 0.34))
-      const dist = 250
+      const perRing = 7
       list.forEach((ln, idx) => {
+        const ring = Math.floor(idx / perRing)
+        const inRingIdx = idx % perRing
+        const ringLen = Math.min(perRing, list.length - ring * perRing)
+        const spread = Math.min(Math.PI * 0.92, Math.max(0.42, (ringLen - 1) * 0.31))
         const ang =
-          list.length === 1 ? baseAngle : baseAngle - spread / 2 + (idx / (list.length - 1)) * spread
+          ringLen === 1
+            ? baseAngle
+            : baseAngle -
+              spread / 2 +
+              (inRingIdx / (ringLen - 1)) * spread +
+              (ring % 2 === 1 ? 0.14 : 0)
+        const dist = 225 + ring * 132
         coords.set(ln, {
           x: p.x + Math.cos(ang) * dist,
-          y: p.y + Math.sin(ang) * (dist * 0.78),
+          y: p.y + Math.sin(ang) * (dist * 0.76),
         })
       })
     }
@@ -1744,11 +2001,12 @@ const dagLayout = computed(() => {
       }
     })
 
-    for (let iter = 0; iter < 110; iter++) {
-      if (iter < 55) {
-        const decay = 1 - iter / 55
+    // Нормализованное AABB-разведение карточек до полного отсутствия наложений
+    for (let iter = 0; iter < 260; iter++) {
+      if (iter < 72) {
+        const decay = 1 - iter / 72
         for (const a of activeList) {
-          const k = (a.isHub ? 0.12 : 0.04) * decay
+          const k = (a.isHub ? 0.09 : 0.04) * decay
           a.x += (a.tx - a.x) * k
           a.y += (a.ty - a.y) * k
         }
@@ -1758,35 +2016,36 @@ const dagLayout = computed(() => {
         for (let j = i + 1; j < activeList.length; j++) {
           const a = activeList[i]!
           const b = activeList[j]!
-          const minDx = (a.w + b.w) / 2 + 28
-          const minDy = (a.h + b.h) / 2 + 20
+          const minDx = (a.w + b.w) / 2 + 22
+          const minDy = (a.h + b.h) / 2 + 15
           const dx = b.x - a.x
           const dy = b.y - a.y
           if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
             moved = true
             const overlapX = minDx - Math.abs(dx)
             const overlapY = minDy - Math.abs(dy)
+            const normX = overlapX / minDx
+            const normY = overlapY / minDy
             const dirX = dx === 0 ? (i % 2 === 0 ? 1 : -1) : dx > 0 ? 1 : -1
-            const dirY = dy === 0 ? (i % 2 === 0 ? 1 : -1) : dy > 0 ? 1 : -1
-            if (overlapX < overlapY) {
-              if (a.isHub && !b.isHub) b.x += dirX * overlapX
-              else if (!a.isHub && b.isHub) a.x -= dirX * overlapX
-              else {
-                a.x -= dirX * overlapX * 0.52
-                b.x += dirX * overlapX * 0.52
-              }
+            const dirY = dy === 0 ? (j % 2 === 0 ? 1 : -1) : dy > 0 ? 1 : -1
+            const wa = a.isHub && !b.isHub ? 0.22 : !a.isHub && b.isHub ? 0.78 : 0.5
+            const wb = 1 - wa
+
+            if (normX < normY * 1.14) {
+              a.x -= dirX * overlapX * wa * 1.02
+              b.x += dirX * overlapX * wb * 1.02
+              a.y -= dirY * overlapY * wa * 0.16
+              b.y += dirY * overlapY * wb * 0.16
             } else {
-              if (a.isHub && !b.isHub) b.y += dirY * overlapY
-              else if (!a.isHub && b.isHub) a.y -= dirY * overlapY
-              else {
-                a.y -= dirY * overlapY * 0.52
-                b.y += dirY * overlapY * 0.52
-              }
+              a.y -= dirY * overlapY * wa * 1.02
+              b.y += dirY * overlapY * wb * 1.02
+              a.x -= dirX * overlapX * wa * 0.2
+              b.x += dirX * overlapX * wb * 0.2
             }
           }
         }
       }
-      if (iter >= 55 && !moved) break
+      if (iter >= 72 && !moved) break
     }
 
     let minX = Number.POSITIVE_INFINITY
@@ -1883,15 +2142,8 @@ const dagLayout = computed(() => {
     }
   }
 
-  // ── РЕЖИМ 3: Фокус на сервисе (Ego-граф на 1–2 шага) ──
-  let center = egoFocusNode.value
-  if (!center || !accMap.has(center)) {
-    if (selectedNode.value && accMap.has(selectedNode.value)) {
-      center = selectedNode.value
-    } else {
-      center = sortedActiveServiceNames.value[0] || allNames[0] || ''
-    }
-  }
+  // ── РЕЖИМ 3: Фокус на сервисе (Ego-граф на 1–2 шага с подколонками для крупных хабов) ──
+  const center = activeEgoCenter.value || allNames[0] || ''
 
   const hop1In = new Set<string>()
   const hop1Out = new Set<string>()
@@ -1925,11 +2177,11 @@ const dagLayout = computed(() => {
   }
 
   const egoCols = [
-    { list: Array.from(hop2In), title: 'ВХОД (2 ШАГА)', isCenter: false },
+    { list: Array.from(hop2In), title: `ВХОД · 2 ШАГА (${hop2In.size})`, isCenter: false },
     { list: Array.from(hop1In), title: `КТО ВЫЗЫВАЕТ (${hop1In.size})`, isCenter: false },
     { list: center ? [center] : [], title: 'ФОКУС-СЕРВИС', isCenter: true },
     { list: Array.from(hop1Out), title: `КОГО ВЫЗЫВАЕТ (${hop1Out.size})`, isCenter: false },
-    { list: Array.from(hop2Out), title: 'ДАЛЬШЕ (2 ШАГА)', isCenter: false },
+    { list: Array.from(hop2Out), title: `ДАЛЬШЕ · 2 ШАГА (${hop2Out.size})`, isCenter: false },
   ].filter((c) => c.list.length > 0)
 
   const keepSet = new Set<string>()
@@ -1943,58 +2195,135 @@ const dagLayout = computed(() => {
   }
 
   const subEdges = edges.filter((e) => keepSet.has(e.caller) && keepSet.has(e.target))
-  const numCols = Math.max(egoCols.length, 1)
-  const colGap = 175
+  const totalEgoNodes = Math.max(keepSet.size, 1)
+  const maxEgoRows = Math.max(8, Math.min(12, Math.round(Math.sqrt(totalEgoNodes * 2.05))))
+
+  interface EgoPhysCol {
+    groupIdx: number
+    subIdx: number
+    subCnt: number
+    isCenter: boolean
+    nodes: string[]
+  }
+  const egoPhysCols: EgoPhysCol[] = []
+  egoCols.forEach((c, gi) => {
+    const subCnt = c.isCenter ? 1 : Math.min(4, Math.max(1, Math.ceil(c.list.length / maxEgoRows)))
+    const perSub = Math.ceil(c.list.length / subCnt)
+    for (let s = 0; s < subCnt; s++) {
+      const chunk = c.list.slice(s * perSub, (s + 1) * perSub)
+      if (chunk.length > 0) {
+        egoPhysCols.push({
+          groupIdx: gi,
+          subIdx: s,
+          subCnt,
+          isCenter: c.isCenter,
+          nodes: chunk,
+        })
+      }
+    }
+  })
+
   const padX = 42
-  const headerH = 42
-  const rowGap = 18
-  const maxRows = Math.max(...egoCols.map((c) => c.list.length), 1)
-  const bodyH = Math.max(250, maxRows * (NODE_H + rowGap) + 32)
-  const width = Math.max(860, padX * 2 + numCols * HUB_W + Math.max(0, numCols - 1) * colGap)
+  const headerH = 44
+  const rowGap = 16
+  const subColGap = 84
+  const colGap = 158
+  const staggerStep = Math.round((NODE_H + rowGap) * 0.48)
+
+  const colXList: number[] = []
+  const colWList: number[] = []
+  let runX = padX
+  egoPhysCols.forEach((col, ci) => {
+    if (ci > 0) {
+      const prev = egoPhysCols[ci - 1]!
+      runX += prev.groupIdx === col.groupIdx ? subColGap : colGap
+    }
+    const cw = col.isCenter ? HUB_W + 8 : NODE_W
+    colXList.push(runX)
+    colWList.push(cw)
+    runX += cw
+  })
+
+  const maxPhysicalRows = Math.max(...egoPhysCols.map((c) => c.nodes.length), 1)
+  const hasStagger = egoPhysCols.some((c) => c.subCnt > 1)
+  const bodyH = Math.max(
+    250,
+    maxPhysicalRows * NODE_H +
+      Math.max(0, maxPhysicalRows - 1) * rowGap +
+      (hasStagger ? staggerStep : 0) +
+      42,
+  )
+  const width = Math.max(860, runX + padX)
   const height = headerH + bodyH
 
-  const layerHeaders = egoCols.map((c, idx) => ({
-    x: padX + idx * (HUB_W + colGap) + HUB_W / 2,
-    y: 22,
-    label: c.title,
-  }))
+  const layerHeaders = egoCols
+    .map((c, gi) => {
+      const indices = egoPhysCols
+        .map((pc, ci) => (pc.groupIdx === gi ? ci : -1))
+        .filter((ci) => ci >= 0)
+      if (indices.length === 0) return null
+      const firstCi = indices[0]!
+      const lastCi = indices[indices.length - 1]!
+      const cx = (colXList[firstCi]! + colXList[lastCi]! + colWList[lastCi]!) / 2
+      return { x: cx, y: 22, label: c.title }
+    })
+    .filter((x): x is { x: number; y: number; label: string } => x !== null)
 
   const nodeViews: DagNodeView[] = []
   const nodeByName = new Map<string, DagNodeView>()
+  const colByNode = new Map<string, number>()
+  const physColBoxes: PhysColBox[] = []
   const halos: DagHaloView[] = []
 
-  egoCols.forEach((c, ci) => {
-    const cardH = c.isCenter ? HUB_H + 4 : NODE_H
-    const totalH = c.list.length * cardH + Math.max(0, c.list.length - 1) * rowGap
-    const startY = headerH + (bodyH - totalH) / 2
-    const colX = padX + ci * (HUB_W + colGap)
+  egoPhysCols.forEach((col, ci) => {
+    const cardH = col.isCenter ? HUB_H + 4 : NODE_H
+    const stagger = col.subCnt > 1 && col.subIdx % 2 === 1 ? staggerStep : 0
+    const totalH = col.nodes.length * cardH + Math.max(0, col.nodes.length - 1) * rowGap
+    let startY =
+      headerH + (bodyH - totalH) / 2 + (col.subCnt > 1 ? stagger - staggerStep / 2 : 0)
+    startY = Math.max(headerH + 14, startY)
+    const baseX = colXList[ci]!
+    const colW = colWList[ci]!
+    const cardsInCol: DagNodeView[] = []
 
-    c.list.forEach((name, ri) => {
-      const baseX = c.isCenter ? colX - 4 : colX + (HUB_W - NODE_W) / 2
+    col.nodes.forEach((name, ri) => {
       const baseY = startY + ri * (cardH + rowGap)
       const nv = makeNodeView(
         name,
         baseX,
         baseY,
         ci,
-        c.isCenter,
-        c.isCenter ? 'ФОКУС' : '',
-        c.isCenter ? 8 : 0,
-        c.isCenter ? 4 : 0,
+        col.isCenter,
+        col.isCenter ? 'ФОКУС' : '',
+        col.isCenter ? 8 : 0,
+        col.isCenter ? 4 : 0,
       )
-      if (c.isCenter) {
+      if (col.isCenter) {
         halos.push({ cx: nv.x + nv.w / 2, cy: nv.y + nv.h / 2, r: 92 })
       }
       nodeViews.push(nv)
+      cardsInCol.push(nv)
       nodeByName.set(name, nv)
+      colByNode.set(name, ci)
     })
+
+    physColBoxes.push({ x: baseX, w: colW, cards: cardsInCol })
   })
+
+  const waypointsByEdge = buildGapCorridorWaypoints(
+    subEdges,
+    colByNode,
+    physColBoxes,
+    nodeByName,
+    headerH,
+    height,
+  )
 
   const links = buildDynamicLinks(
     subEdges,
     nodeByName,
     nodeViews,
-    null,
+    waypointsByEdge,
     headerH,
     height,
     subEdges.length <= 14,
@@ -2011,6 +2340,100 @@ const dagLayout = computed(() => {
   }
 })
 
+// ── Поиск по сервисам на панели графа ─────────────────────
+
+const graphSearchQuery = computed(() => graphSearch.value.trim().toLowerCase())
+
+const graphSearchMatches = computed<DagNodeView[]>(() => {
+  const nodes = dagLayout.value.nodes
+  const q = graphSearchQuery.value
+  const filtered = q
+    ? nodes.filter(
+        (n) => n.name.toLowerCase().includes(q) || n.title.toLowerCase().includes(q),
+      )
+    : nodes
+  return [...filtered]
+    .sort((a, b) => {
+      if (q) {
+        const aStarts = a.name.toLowerCase().startsWith(q) ? 1 : 0
+        const bStarts = b.name.toLowerCase().startsWith(q) ? 1 : 0
+        if (aStarts !== bStarts) return bStarts - aStarts
+      }
+      return b.inRps + b.outRps - (a.inRps + a.outRps) || a.name.localeCompare(b.name)
+    })
+    .slice(0, 10)
+})
+
+const matchedSearchSet = computed<Set<string> | null>(() => {
+  const q = graphSearchQuery.value
+  if (!q) return null
+  const set = new Set<string>()
+  for (const n of dagLayout.value.nodes) {
+    if (n.name.toLowerCase().includes(q) || n.title.toLowerCase().includes(q)) {
+      set.add(n.name)
+    }
+  }
+  return set
+})
+
+function onGraphSearchInput() {
+  graphSearchOpen.value = true
+  graphSearchIdx.value = 0
+}
+
+function selectGraphSearchMatch(nodeName: string, openEgo = false) {
+  graphSearchOpen.value = false
+  graphSearch.value = ''
+  if (openEgo) {
+    egoFocusNode.value = nodeName
+    setLayoutMode('ego')
+    if (selectedNode.value !== nodeName) {
+      selectNode(nodeName, false)
+    }
+    return
+  }
+  if (selectedNode.value !== nodeName || selectedMethod.value) {
+    selectNode(nodeName, false)
+  }
+  void nextTick(() => {
+    focusCameraOnNode(nodeName)
+  })
+}
+
+function onGraphSearchKeyDown(ev: KeyboardEvent) {
+  const list = graphSearchMatches.value
+  if (ev.key === 'Escape') {
+    graphSearchOpen.value = false
+    graphSearch.value = ''
+    ;(ev.target as HTMLInputElement)?.blur()
+    ev.stopPropagation()
+    return
+  }
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault()
+    graphSearchOpen.value = true
+    if (list.length > 0) {
+      graphSearchIdx.value = (graphSearchIdx.value + 1) % list.length
+    }
+    return
+  }
+  if (ev.key === 'ArrowUp') {
+    ev.preventDefault()
+    graphSearchOpen.value = true
+    if (list.length > 0) {
+      graphSearchIdx.value = (graphSearchIdx.value - 1 + list.length) % list.length
+    }
+    return
+  }
+  if (ev.key === 'Enter') {
+    ev.preventDefault()
+    const picked = list[graphSearchIdx.value] || list[0]
+    if (picked) {
+      selectGraphSearchMatch(picked.name, ev.metaKey || ev.ctrlKey)
+    }
+  }
+}
+
 // Подсветка и фокус элементов на графе
 function isLinkFocused(lnk: DagEdgeView): boolean {
   if (hoveredEdgeKey.value) {
@@ -2018,6 +2441,11 @@ function isLinkFocused(lnk: DagEdgeView): boolean {
   }
   if (hoveredNode.value) {
     return lnk.edge.caller === hoveredNode.value || lnk.edge.target === hoveredNode.value
+  }
+  if (matchedSearchSet.value) {
+    return (
+      matchedSearchSet.value.has(lnk.edge.caller) || matchedSearchSet.value.has(lnk.edge.target)
+    )
   }
   if (selectedCaller.value && selectedTarget.value) {
     return (
@@ -2027,6 +2455,10 @@ function isLinkFocused(lnk: DagEdgeView): boolean {
     )
   }
   if (selectedNode.value) {
+    // В режиме «Фокус», когда выбран сам центральный узел, не тушим связи 2-го шага
+    if (layoutMode.value === 'ego' && selectedNode.value === activeEgoCenter.value) {
+      return true
+    }
     return lnk.edge.caller === selectedNode.value || lnk.edge.target === selectedNode.value
   }
   return true
@@ -2039,6 +2471,22 @@ function isLinkSelected(lnk: DagEdgeView): boolean {
     lnk.edge.target === selectedTarget.value &&
     (!selectedProtocol.value || lnk.edge.protocol === selectedProtocol.value)
   )
+}
+
+function shouldRenderEdgeLabel(lnk: DagEdgeView): boolean {
+  if (isLinkSelected(lnk) || hoveredEdgeKey.value === lnk.key) return true
+  if (labelMode.value === 'none') return false
+  if (labelMode.value === 'all') return true
+  if (hoveredNode.value) {
+    return lnk.edge.caller === hoveredNode.value || lnk.edge.target === hoveredNode.value
+  }
+  if (
+    selectedNode.value &&
+    !(layoutMode.value === 'ego' && selectedNode.value === activeEgoCenter.value)
+  ) {
+    return lnk.edge.caller === selectedNode.value || lnk.edge.target === selectedNode.value
+  }
+  return lnk.showLabel
 }
 
 function isNodeFocused(nodeName: string): boolean {
@@ -2058,11 +2506,18 @@ function isNodeFocused(nodeName: string): boolean {
         (l.edge.target === hoveredNode.value && l.edge.caller === nodeName),
     )
   }
+  if (matchedSearchSet.value) {
+    return matchedSearchSet.value.has(nodeName)
+  }
   if (selectedCaller.value && selectedTarget.value) {
     return nodeName === selectedCaller.value || nodeName === selectedTarget.value
   }
   if (selectedNode.value) {
     if (selectedNode.value === nodeName) return true
+    // В режиме «Фокус» при выбранном центре показываем ярко все видимые шаги (включая 2-й шаг)
+    if (layoutMode.value === 'ego' && selectedNode.value === activeEgoCenter.value) {
+      return true
+    }
     const edges = topology.value?.edges || []
     return edges.some(
       (e) =>
@@ -2081,15 +2536,19 @@ const orderedLinks = computed(() => {
   })
 })
 
-// ── Интерактив графа: Pan, Zoom, Drag узлов и Тултипы ───
+// ── Интерактив графа: Камера (Pan, Zoom к курсору), Drag узлов и Тултипы ───
+
+const MIN_ZOOM = 0.45
+const MAX_ZOOM = 6.5
 
 let dragState:
   | {
       mode: 'pan'
       startX: number
       startY: number
-      origPanX: number
-      origPanY: number
+      origCamX: number
+      origCamY: number
+      rootScale: number
     }
   | {
       mode: 'node'
@@ -2099,14 +2558,72 @@ let dragState:
       origDx: number
       origDy: number
       moved: boolean
-      scaleRatio: number
+      worldScale: number
     }
   | null = null
 
-function clientToSvgScale(): number {
-  // CTM, а не ширина: при max-height граф вписывается по высоте, и масштаб по ширине неверен.
+function rootSvgPxRatio(): number {
   const ctm = svgRef.value?.getScreenCTM()
-  return ctm?.a ? 1 / ctm.a / zoom.value : 1
+  return ctm?.a ? 1 / ctm.a : 1
+}
+
+function clientPointToRootSvg(clientX: number, clientY: number): { x: number; y: number } {
+  const svg = svgRef.value
+  if (!svg) return { x: dagLayout.value.width / 2, y: dagLayout.value.height / 2 }
+  const ctm = svg.getScreenCTM()
+  if (!ctm) return { x: dagLayout.value.width / 2, y: dagLayout.value.height / 2 }
+  const pt = svg.createSVGPoint()
+  pt.x = clientX
+  pt.y = clientY
+  const res = pt.matrixTransform(ctm.inverse())
+  return { x: res.x, y: res.y }
+}
+
+function zoomAtClientPoint(factor: number, clientX?: number, clientY?: number) {
+  const svg = svgRef.value
+  let cx = clientX
+  let cy = clientY
+  if (cx === undefined || cy === undefined) {
+    if (svg) {
+      const rect = svg.getBoundingClientRect()
+      cx = rect.left + rect.width / 2
+      cy = rect.top + rect.height / 2
+    } else {
+      cx = 0
+      cy = 0
+    }
+  }
+
+  const anchor = clientPointToRootSvg(cx, cy)
+  const prevZoom = zoom.value
+  const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((prevZoom * factor).toFixed(3))))
+  if (nextZoom === prevZoom) return
+
+  const worldX = (anchor.x - cam.x) / prevZoom
+  const worldY = (anchor.y - cam.y) / prevZoom
+  zoom.value = nextZoom
+  cam.x = anchor.x - worldX * nextZoom
+  cam.y = anchor.y - worldY * nextZoom
+}
+
+function focusCameraOnNode(nodeName: string) {
+  const node = dagLayout.value.nodes.find((n) => n.name === nodeName)
+  const svg = svgRef.value
+  if (!node || !svg) return
+
+  const ctm = svg.getScreenCTM()
+  const baseScale = ctm?.a || 1
+  const targetCardPx = 210
+  const targetZoom = Math.min(
+    5.2,
+    Math.max(1.15, Number((targetCardPx / Math.max(node.w * baseScale, 1)).toFixed(3))),
+  )
+
+  const rect = svg.getBoundingClientRect()
+  const centerSvg = clientPointToRootSvg(rect.left + rect.width / 2, rect.top + rect.height / 2)
+  zoom.value = targetZoom
+  cam.x = centerSvg.x - (node.x + node.w / 2) * targetZoom
+  cam.y = centerSvg.y - (node.y + node.h / 2) * targetZoom
 }
 
 function onCanvasMouseDown(ev: MouseEvent) {
@@ -2115,8 +2632,9 @@ function onCanvasMouseDown(ev: MouseEvent) {
     mode: 'pan',
     startX: ev.clientX,
     startY: ev.clientY,
-    origPanX: pan.x,
-    origPanY: pan.y,
+    origCamX: cam.x,
+    origCamY: cam.y,
+    rootScale: rootSvgPxRatio(),
   }
 }
 
@@ -2132,7 +2650,7 @@ function onNodeMouseDown(ev: MouseEvent, node: DagNodeView) {
     origDx: cur.dx,
     origDy: cur.dy,
     moved: false,
-    scaleRatio: clientToSvgScale(),
+    worldScale: rootSvgPxRatio() / zoom.value,
   }
 }
 
@@ -2142,9 +2660,8 @@ function onWindowMouseMove(ev: MouseEvent) {
   const dyPx = ev.clientY - dragState.startY
 
   if (dragState.mode === 'pan') {
-    const ratio = clientToSvgScale() * zoom.value
-    pan.x = dragState.origPanX + dxPx * ratio
-    pan.y = dragState.origPanY + dyPx * ratio
+    cam.x = dragState.origCamX + dxPx * dragState.rootScale
+    cam.y = dragState.origCamY + dyPx * dragState.rootScale
     return
   }
 
@@ -2154,23 +2671,15 @@ function onWindowMouseMove(ev: MouseEvent) {
   }
   if (dragState.moved) {
     nodeOffsets[dragState.nodeName] = {
-      dx: dragState.origDx + dxPx * dragState.scaleRatio,
-      dy: dragState.origDy + dyPx * dragState.scaleRatio,
+      dx: dragState.origDx + dxPx * dragState.worldScale,
+      dy: dragState.origDy + dyPx * dragState.worldScale,
     }
   }
 }
 
 function onWindowMouseUp() {
   if (dragState && dragState.mode === 'node' && !dragState.moved) {
-    const targetName = dragState.nodeName
-    if (layoutMode.value === 'ego') {
-      egoFocusNode.value = targetName
-      if (selectedNode.value !== targetName) {
-        selectNode(targetName, false)
-      }
-    } else {
-      selectNode(targetName, false)
-    }
+    selectNode(dragState.nodeName, false)
   }
   dragState = null
 }
@@ -2184,6 +2693,20 @@ function onNodeDblClick(node: DagNodeView) {
   tooltip.visible = false
 }
 
+function openNodeInEgo(name: string) {
+  if (!name) return
+  egoFocusNode.value = name
+  if (layoutMode.value !== 'ego') {
+    setLayoutMode('ego')
+  } else {
+    resetGraphView()
+    syncUrlState()
+  }
+  if (selectedNode.value !== name) {
+    selectNode(name, false)
+  }
+}
+
 function setEgoCenter(name: string) {
   if (!name) return
   egoFocusNode.value = name
@@ -2194,20 +2717,28 @@ function setEgoCenter(name: string) {
 }
 
 function onGraphWheel(ev: WheelEvent) {
-  if (!ev.ctrlKey && !ev.metaKey && !graphExpanded.value) return
   ev.preventDefault()
-  const delta = ev.deltaY < 0 ? 1.12 : 0.89
-  zoom.value = Math.min(2.4, Math.max(0.55, Number((zoom.value * delta).toFixed(2))))
+  const factor =
+    Math.abs(ev.deltaY) < 45
+      ? Math.exp(-ev.deltaY * 0.0045)
+      : ev.deltaY < 0
+        ? 1.16
+        : 1 / 1.16
+  zoomAtClientPoint(factor, ev.clientX, ev.clientY)
 }
 
 function adjustZoom(factor: number) {
-  zoom.value = Math.min(2.4, Math.max(0.55, Number((zoom.value * factor).toFixed(2))))
+  zoomAtClientPoint(factor)
+}
+
+function fitGraphView() {
+  zoom.value = 1
+  cam.x = 0
+  cam.y = 0
 }
 
 function resetGraphView() {
-  zoom.value = 1
-  pan.x = 0
-  pan.y = 0
+  fitGraphView()
   for (const k of Object.keys(nodeOffsets)) {
     delete nodeOffsets[k]
   }
@@ -2579,9 +3110,23 @@ function codeBadgeClass(c: MonitoringCodeStat): string {
   return 'badge-muted'
 }
 
+function onWindowMouseDown(ev: MouseEvent) {
+  if (!graphSearchOpen.value) return
+  const wrap = graphSearchWrapRef.value
+  if (wrap && ev.target instanceof Node && !wrap.contains(ev.target)) {
+    graphSearchOpen.value = false
+  }
+}
+
 function onKeyDown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && graphExpanded.value) {
-    graphExpanded.value = false
+  if (ev.key === 'Escape') {
+    if (graphSearchOpen.value) {
+      graphSearchOpen.value = false
+      return
+    }
+    if (graphExpanded.value) {
+      graphExpanded.value = false
+    }
   }
 }
 
@@ -2593,6 +3138,7 @@ function onVisibilityChange() {
 
 onMounted(() => {
   readUrlState()
+  window.addEventListener('mousedown', onWindowMouseDown)
   window.addEventListener('mousemove', onWindowMouseMove)
   window.addEventListener('mouseup', onWindowMouseUp)
   window.addEventListener('keydown', onKeyDown)
@@ -2606,6 +3152,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('mousedown', onWindowMouseDown)
   window.removeEventListener('mousemove', onWindowMouseMove)
   window.removeEventListener('mouseup', onWindowMouseUp)
   window.removeEventListener('keydown', onKeyDown)
@@ -2764,6 +3311,74 @@ onUnmounted(() => {
               </button>
             </div>
 
+            <!-- Поиск сервиса с автонаведением камеры -->
+            <div
+              v-if="topology.edges.length > 0"
+              ref="graphSearchWrapRef"
+              class="graph-search-wrap"
+            >
+              <input
+                v-model="graphSearch"
+                type="text"
+                class="graph-search-input mono"
+                placeholder="Найти сервис..."
+                @focus="graphSearchOpen = true"
+                @input="onGraphSearchInput"
+                @keydown="onGraphSearchKeyDown"
+              />
+              <button
+                v-if="graphSearch"
+                type="button"
+                class="graph-search-clear"
+                title="Очистить поиск"
+                @click="
+                  graphSearch = '';
+                  graphSearchOpen = false
+                "
+              >
+                ✕
+              </button>
+
+              <div
+                v-if="graphSearchOpen && dagLayout.nodes.length > 0"
+                class="graph-search-dropdown"
+              >
+                <div v-if="graphSearchMatches.length === 0" class="graph-search-empty">
+                  Сервис не найден на текущем графе
+                </div>
+                <div
+                  v-for="(m, mIdx) in graphSearchMatches"
+                  :key="`gs-${m.name}`"
+                  :class="['graph-search-item', mIdx === graphSearchIdx ? 'is-active' : '']"
+                  @mouseenter="graphSearchIdx = mIdx"
+                  @mousedown.prevent="selectGraphSearchMatch(m.name, false)"
+                >
+                  <div class="graph-search-item-main">
+                    <i class="graph-search-dot" :style="{ background: m.statusColor }"></i>
+                    <span class="mono graph-search-name">{{ m.name }}</span>
+                  </div>
+                  <div class="graph-search-item-right">
+                    <span class="mono graph-search-meta">{{ m.subText }}</span>
+                    <span
+                      v-if="m.errText"
+                      class="mono graph-search-err"
+                      :style="{ color: m.statusColor }"
+                    >
+                      {{ m.errText }}
+                    </span>
+                    <button
+                      type="button"
+                      class="graph-search-ego-btn"
+                      title="Открыть режим «Фокус» вокруг этого сервиса"
+                      @mousedown.stop.prevent="selectGraphSearchMatch(m.name, true)"
+                    >
+                      Фокус
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <template v-if="selectedCaller && selectedTarget">
               <span class="badge badge-blue mono">
                 {{ selectedCaller }} → {{ selectedTarget }}
@@ -2776,6 +3391,15 @@ onUnmounted(() => {
             </template>
             <template v-else-if="selectedNode">
               <span class="badge badge-blue mono">Сервис: {{ selectedNode }}</span>
+              <button
+                v-if="layoutMode !== 'ego' || activeEgoCenter !== selectedNode"
+                type="button"
+                class="btn btn-sm"
+                title="Построить граф окружения вокруг выбранного сервиса"
+                @click="openNodeInEgo(selectedNode)"
+              >
+                В фокус
+              </button>
               <button type="button" class="btn btn-sm" @click="scrollToInspector">
                 Методы ↓
               </button>
@@ -2784,6 +3408,16 @@ onUnmounted(() => {
           </div>
 
           <div class="toolbar-group">
+            <!-- Быстрый фильтр проблемных связей -->
+            <button
+              type="button"
+              :class="['btn btn-sm mono', onlyProblems ? 'btn-problem-toggle' : '']"
+              title="Оставить только маршруты со сбоями или задержкой p95 ≥ 1 s"
+              @click="toggleOnlyProblems"
+            >
+              Проблемы{{ problemEdgesCount > 0 ? ` · ${problemEdgesCount}` : '' }}
+            </button>
+
             <!-- Фильтр фонового шума -->
             <button
               type="button"
@@ -2855,14 +3489,14 @@ onUnmounted(() => {
             </button>
 
             <div class="seg-group seg-sm">
-              <button type="button" class="seg-btn mono" title="Отдалить" @click="adjustZoom(0.85)">
+              <button type="button" class="seg-btn mono" title="Отдалить" @click="adjustZoom(0.82)">
                 −
               </button>
               <button
                 type="button"
                 class="seg-btn mono"
-                title="Сбросить масштаб и позиции узлов"
-                @click="resetGraphView"
+                title="Вписать граф в окно (100%)"
+                @click="fitGraphView"
               >
                 {{ Math.round(zoom * 100) }}%
               </button>
@@ -2870,7 +3504,7 @@ onUnmounted(() => {
                 type="button"
                 class="seg-btn mono"
                 title="Приблизить"
-                @click="adjustZoom(1.18)"
+                @click="adjustZoom(1.22)"
               >
                 +
               </button>
@@ -2879,7 +3513,19 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn btn-sm"
-              @click="graphExpanded = !graphExpanded"
+              title="Вписать весь граф в экран и сбросить ручные сдвиги карточек"
+              @click="resetGraphView"
+            >
+              Вписать
+            </button>
+
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="
+                graphExpanded = !graphExpanded;
+                fitGraphView()
+              "
             >
               {{ graphExpanded ? 'Свернуть' : '⛶ Развернуть' }}
             </button>
@@ -2896,7 +3542,7 @@ onUnmounted(() => {
             <select
               v-if="sortedActiveServiceNames.length > 8"
               class="ego-select mono"
-              :value="egoFocusNode || selectedNode || sortedActiveServiceNames[0]"
+              :value="activeEgoCenter"
               @change="setEgoCenter(($event.target as HTMLSelectElement).value)"
             >
               <option v-for="sn in sortedActiveServiceNames" :key="`opt-${sn}`" :value="sn">
@@ -2907,12 +3553,7 @@ onUnmounted(() => {
               v-for="sn in sortedActiveServiceNames.slice(0, 8)"
               :key="`ego-${sn}`"
               type="button"
-              :class="[
-                'ego-pill mono',
-                (egoFocusNode || selectedNode || sortedActiveServiceNames[0]) === sn
-                  ? 'active'
-                  : '',
-              ]"
+              :class="['ego-pill mono', activeEgoCenter === sn ? 'active' : '']"
               @click="setEgoCenter(sn)"
             >
               {{ sn }}
@@ -2922,14 +3563,20 @@ onUnmounted(() => {
             <button
               type="button"
               :class="['seg-btn', egoHops === 1 ? 'active' : '']"
-              @click="egoHops = 1"
+              @click="
+                egoHops = 1;
+                fitGraphView()
+              "
             >
               1 шаг
             </button>
             <button
               type="button"
               :class="['seg-btn', egoHops === 2 ? 'active' : '']"
-              @click="egoHops = 2"
+              @click="
+                egoHops = 2;
+                fitGraphView()
+              "
             >
               2 шага
             </button>
@@ -2941,12 +3588,17 @@ onUnmounted(() => {
         </div>
 
         <div v-else-if="filteredTopologyEdges.length === 0" class="empty-state">
-          Все вызовы за окно ({{ windowVal }}) ниже порога <code class="mono">0.1 rpm</code>.
+          <template v-if="onlyProblems">
+            За окно ({{ windowVal }}) проблемных маршрутов (сбоев или <code class="mono">p95 &ge; 1 s</code>) не найдено.
+          </template>
+          <template v-else>
+            Все вызовы за окно ({{ windowVal }}) ниже порога <code class="mono">0.1 rpm</code>.
+          </template>
           <button
             type="button"
             class="btn btn-sm"
             style="margin-left: 10px"
-            @click="hideLowTraffic = false"
+            @click="resetGraphFilters"
           >
             Показать все вызовы
           </button>
@@ -2987,17 +3639,15 @@ onUnmounted(() => {
             </defs>
 
             <rect
-              x="-2000"
-              y="-2000"
-              :width="dagLayout.width + 4000"
-              :height="dagLayout.height + 4000"
+              x="-8000"
+              y="-8000"
+              :width="dagLayout.width + 16000"
+              :height="dagLayout.height + 16000"
               fill="url(#spineDotGrid)"
             />
             <rect x="0" y="0" :width="dagLayout.width" :height="dagLayout.height" fill="url(#spineAmbientGlow)" />
 
-            <g
-              :transform="`translate(${pan.x + (dagLayout.width * (1 - zoom)) / 2}, ${pan.y + (dagLayout.height * (1 - zoom)) / 2}) scale(${zoom})`"
-            >
+            <g :transform="`translate(${cam.x.toFixed(2)}, ${cam.y.toFixed(2)}) scale(${zoom.toFixed(4)})`">
               <!-- Фоновые архитектурные зоны (ядро общих сервисов / изолированные связки) -->
               <g v-for="(zn, zIdx) in dagLayout.zones" :key="`zn-${zIdx}`">
                 <rect
@@ -3113,7 +3763,7 @@ onUnmounted(() => {
 
                 <!-- Чистая капсула с метрикой на дуге -->
                 <g
-                  v-if="lnk.showLabel || isLinkSelected(lnk) || hoveredEdgeKey === lnk.key"
+                  v-if="shouldRenderEdgeLabel(lnk)"
                   :transform="`translate(${lnk.labelX}, ${lnk.labelY})`"
                 >
                   <rect
@@ -3341,8 +3991,7 @@ onUnmounted(() => {
               <span><i class="legend-hub-box"></i>Хаб (HUB)</span>
             </div>
             <div class="graph-hint-text">
-              Клик — методы · Двойной клик — Фокус · Перетаскивание — динамическое переключение
-              сторон связи
+              Колесо — зум к курсору · Клик — методы · Двойной клик — Фокус · Перетаскивание — панорама / узлы
             </div>
           </div>
         </div>
@@ -4199,6 +4848,156 @@ onUnmounted(() => {
   color: #93c5fd;
 }
 
+.btn-problem-toggle {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+
+.graph-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.graph-search-input {
+  height: 28px;
+  width: 196px;
+  padding: 0 26px 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    width 0.16s var(--ease-out);
+}
+
+.graph-search-input::placeholder {
+  color: var(--text-dim);
+}
+
+.graph-search-input:focus {
+  width: 230px;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+}
+
+.graph-search-clear {
+  position: absolute;
+  right: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  line-height: 1;
+}
+
+.graph-search-clear:hover {
+  color: var(--text);
+}
+
+.graph-search-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  width: 340px;
+  max-width: 88vw;
+  max-height: 310px;
+  overflow-y: auto;
+  background: #111827;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  z-index: 45;
+}
+
+.graph-search-empty {
+  padding: 10px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.graph-search-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.graph-search-item:hover,
+.graph-search-item.is-active {
+  background: rgba(59, 130, 246, 0.15);
+}
+
+.graph-search-item-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.graph-search-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.graph-search-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-search-item-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.graph-search-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.graph-search-err {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.graph-search-ego-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: #93c5fd;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.graph-search-ego-btn:hover {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.22);
+  color: #fff;
+}
+
 .graph-canvas-wrap {
   position: relative;
   border: 1px solid var(--border);
@@ -4207,6 +5006,9 @@ onUnmounted(() => {
   overflow: hidden;
   cursor: grab;
   user-select: none;
+  height: clamp(560px, 68vh, 800px);
+  display: flex;
+  flex-direction: column;
 }
 
 .graph-canvas-wrap:active {
@@ -4215,20 +5017,16 @@ onUnmounted(() => {
 
 .graph-expanded .graph-canvas-wrap {
   flex: 1;
-  display: flex;
-  flex-direction: column;
+  height: auto;
+  min-height: 0;
 }
 
 .dag-svg {
   width: 100%;
-  max-height: 540px;
-  display: block;
-}
-
-.graph-expanded .dag-svg {
-  max-height: none;
   flex: 1;
+  min-height: 0;
   height: 100%;
+  display: block;
 }
 
 .dag-edge-group {
