@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { apiFetch } from '../api'
 import {
   ApiError,
+  type LatencyMode,
   type MonitoringCodeStat,
   type MonitoringEdge,
   type MonitoringMethodStat,
@@ -32,7 +33,10 @@ const LAYOUT_STORAGE_KEY = 'spine_topology_layout'
 
 const windowVal = ref<WindowKey>('1h')
 const rateUnit = ref<RateUnit>('rpm')
+const latencyMode = ref<LatencyMode>('ttfb')
 const colorMode = ref<ColorMode>('health')
+
+const latencyShortLabel = computed(() => (latencyMode.value === 'total' ? 'Total' : 'TTFB'))
 const labelMode = ref<LabelMode>('auto')
 const layoutMode = ref<LayoutMode>('flow')
 const hideLowTraffic = ref(false)
@@ -145,6 +149,10 @@ function readUrlState() {
   if (u === 'rpm' || u === 'rps') {
     rateUnit.value = u
   }
+  const lm = sp.get('latency')
+  if (lm === 'ttfb' || lm === 'total') {
+    latencyMode.value = lm
+  }
   const lay = sp.get('layout')
   if (lay === 'flow' || lay === 'hubs' || lay === 'ego') {
     layoutMode.value = lay
@@ -187,6 +195,7 @@ function syncUrlState() {
   const sp = new URLSearchParams()
   if (windowVal.value !== '1h') sp.set('window', windowVal.value)
   if (rateUnit.value !== 'rpm') sp.set('unit', rateUnit.value)
+  if (latencyMode.value !== 'ttfb') sp.set('latency', latencyMode.value)
   if (layoutMode.value !== 'flow') sp.set('layout', layoutMode.value)
   if (onlyProblems.value) sp.set('problems', '1')
   if (selectedCaller.value && selectedTarget.value) {
@@ -220,7 +229,10 @@ function setLayoutMode(mode: LayoutMode) {
 }
 
 function resolveSeriesParams(): URLSearchParams {
-  const sp = new URLSearchParams({ window: windowVal.value })
+  const sp = new URLSearchParams({
+    window: windowVal.value,
+    latency_mode: latencyMode.value,
+  })
   if (selectedMethod.value) {
     sp.set('caller', selectedMethod.value.caller)
     sp.set('target', selectedMethod.value.target)
@@ -272,6 +284,7 @@ async function loadScopedMethodsIfNeeded() {
   try {
     const sp = new URLSearchParams({
       window: windowVal.value,
+      latency_mode: latencyMode.value,
       caller: selectedCaller.value,
       target: selectedTarget.value,
     })
@@ -299,16 +312,22 @@ async function loadAll() {
   loadInFlight = true
   loading.value = true
   try {
-    const topo = await apiFetch<MonitoringTopologyRep>(
-      `/monitoring/topology?window=${windowVal.value}`,
-    )
+    const topoSp = new URLSearchParams({
+      window: windowVal.value,
+      latency_mode: latencyMode.value,
+    })
+    const topo = await apiFetch<MonitoringTopologyRep>(`/monitoring/topology?${topoSp.toString()}`)
     topology.value = topo
     loadError.value = ''
 
     if (topo.prometheus_configured && topo.prometheus_available) {
       const seriesSp = resolveSeriesParams()
+      const methodsSp = new URLSearchParams({
+        window: windowVal.value,
+        latency_mode: latencyMode.value,
+      })
       const [mRep, sRep] = await Promise.all([
-        apiFetch<MonitoringMethodsRep>(`/monitoring/method?window=${windowVal.value}`),
+        apiFetch<MonitoringMethodsRep>(`/monitoring/method?${methodsSp.toString()}`),
         apiFetch<MonitoringSeriesRep>(`/monitoring/series?${seriesSp.toString()}`),
       ])
       globalMethods.value = mRep
@@ -357,6 +376,13 @@ function setWindow(w: WindowKey) {
 function setUnit(u: RateUnit) {
   rateUnit.value = u
   syncUrlState()
+}
+
+function setLatencyMode(m: LatencyMode) {
+  if (latencyMode.value === m) return
+  latencyMode.value = m
+  syncUrlState()
+  void loadAll()
 }
 
 function scrollToInspector() {
@@ -2769,7 +2795,7 @@ function onEdgeEnter(ev: MouseEvent, lnk: DagEdgeView) {
       tone: e.error_rate >= 0.01 ? 'var(--red)' : 'var(--green)',
     },
     {
-      label: 'Upstream p50 / p95 / p99',
+      label: `${latencyShortLabel.value} p50 / p95 / p99`,
       value: `${fmtMs(e.p50_upstream_ms, true)} / ${fmtMs(e.p95_upstream_ms, true)} / ${fmtMs(e.p99_upstream_ms, true)}`,
     },
   ]
@@ -2795,7 +2821,7 @@ function onNodeEnter(ev: MouseEvent, n: DagNodeView) {
       value: n.outCount > 0 ? `${fmtBothRates(n.outRps)} (${n.targetCount} исх.)` : '— (конечный)',
     },
     {
-      label: 'Доля ошибок / макс p95',
+      label: `Доля ошибок / макс p95 (${latencyShortLabel.value})`,
       value: `${(n.errRate * 100).toFixed(2)}% · ${fmtMs(n.p95Ms, true)}`,
       tone: n.errRate >= 0.01 ? 'var(--red)' : 'var(--green)',
     },
@@ -3174,6 +3200,27 @@ onUnmounted(() => {
       </div>
 
       <div class="toolbar-group">
+        <!-- Режим расчёта задержки: чистый TTFB или общее время ответа -->
+        <div
+          class="seg-group"
+          title="Режим задержки: чистый TTFB (до первого байта ответа) или общее время со скачиванием тела"
+        >
+          <button
+            type="button"
+            :class="['seg-btn', latencyMode === 'ttfb' ? 'active' : '']"
+            @click="setLatencyMode('ttfb')"
+          >
+            TTFB
+          </button>
+          <button
+            type="button"
+            :class="['seg-btn', latencyMode === 'total' ? 'active' : '']"
+            @click="setLatencyMode('total')"
+          >
+            Общее
+          </button>
+        </div>
+
         <!-- Единицы измерения RPM / RPS -->
         <div class="seg-group" title="Единицы интенсивности потока">
           <button
@@ -3257,7 +3304,13 @@ onUnmounted(() => {
         </div>
 
         <div class="kpi-card">
-          <div class="kpi-label">Upstream Duration (сервисы)</div>
+          <div class="kpi-label">
+            {{
+              latencyMode === 'total'
+                ? 'Общее время ответа (сервисы)'
+                : 'Upstream TTFB (сервисы)'
+            }}
+          </div>
           <div class="kpi-value mono">p95 {{ fmtZeroMs(topology.summary?.p95_upstream_ms) }}</div>
           <div class="kpi-sub mono">
             p50 {{ fmtZeroMs(topology.summary?.p50_upstream_ms) }} · p99
@@ -4062,12 +4115,12 @@ onUnmounted(() => {
               <div class="top-card-sub">
                 {{
                   topSlowItems.mode === 'methods'
-                    ? 'Ранжирование методов по Upstream p95'
+                    ? `Ранжирование методов по ${latencyShortLabel} p95`
                     : 'По маршрутам (ожидание бакетов методов)'
                 }}
               </div>
             </div>
-            <span class="badge badge-amber mono">p95 / p99</span>
+            <span class="badge badge-amber mono">{{ latencyShortLabel }} p95 / p99</span>
           </div>
 
           <div
@@ -4312,7 +4365,8 @@ onUnmounted(() => {
               </strong>
             </span>
             <span v-if="inspectorSummary.p95 > 0" class="stat-chip mono">
-              p95: <strong>{{ fmtMs(inspectorSummary.p95, true) }}</strong>
+              {{ latencyShortLabel }} p95:
+              <strong>{{ fmtMs(inspectorSummary.p95, true) }}</strong>
             </span>
             <button
               v-if="selectedCaller || selectedNode || selectedMethod"
@@ -4408,7 +4462,9 @@ onUnmounted(() => {
 
           <div class="chart-box">
             <div class="chart-head">
-              <span style="font-weight: 600">Задержки: Upstream vs Spine Overhead</span>
+              <span style="font-weight: 600">
+                Задержки: Upstream {{ latencyShortLabel }} vs Spine Overhead
+              </span>
               <span class="mono chart-readout">
                 {{ latencyChart.hoverText || `max ${latencyChart.maxLabel}` }}
               </span>
@@ -4547,15 +4603,15 @@ onUnmounted(() => {
                   </span>
                 </th>
                 <th class="sortable-th" @click="toggleMethodSort('p50')">
-                  p50
+                  {{ latencyShortLabel }} p50
                   <span v-if="methodSortCol === 'p50'">{{ methodSortAsc ? '↑' : '↓' }}</span>
                 </th>
                 <th class="sortable-th" @click="toggleMethodSort('p95')">
-                  p95
+                  {{ latencyShortLabel }} p95
                   <span v-if="methodSortCol === 'p95'">{{ methodSortAsc ? '↑' : '↓' }}</span>
                 </th>
                 <th class="sortable-th" @click="toggleMethodSort('p99')">
-                  p99
+                  {{ latencyShortLabel }} p99
                   <span v-if="methodSortCol === 'p99'">{{ methodSortAsc ? '↑' : '↓' }}</span>
                 </th>
                 <th>Коды ответов</th>
@@ -4654,9 +4710,9 @@ onUnmounted(() => {
                 <th>Протокол</th>
                 <th>Поток ({{ rateUnit.toUpperCase() }})</th>
                 <th>Ошибки</th>
-                <th>Upstream p50</th>
-                <th>Upstream p95</th>
-                <th>Upstream p99</th>
+                <th>{{ latencyShortLabel }} p50</th>
+                <th>{{ latencyShortLabel }} p95</th>
+                <th>{{ latencyShortLabel }} p99</th>
               </tr>
             </thead>
             <tbody>

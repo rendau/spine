@@ -20,6 +20,7 @@ import (
 	"github.com/samber/lo"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/rendau/spine/internal/constant"
 	"github.com/rendau/spine/internal/errs"
 	promModel "github.com/rendau/spine/internal/service/prometheus/model"
 	localModel "github.com/rendau/spine/internal/service/prometheus/service/model"
@@ -62,17 +63,19 @@ func (s *Service) IsConfigured() bool {
 	return s.baseURL != ""
 }
 
-func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.Topology, error) {
+func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (*promModel.Topology, error) {
 	win := normalizeWindow(window)
+	mode := normalizeLatencyMode(latencyMode)
 	out := &promModel.Topology{
-		Configured: s.IsConfigured(),
-		Window:     win,
+		Configured:  s.IsConfigured(),
+		Window:      win,
+		LatencyMode: mode,
 	}
 	if !s.IsConfigured() {
 		return out, nil
 	}
 
-	cacheKey := "spine:prom:topology:" + win
+	cacheKey := "spine:prom:topology:" + win + ":" + mode
 	if cached, ok := cacheGet[promModel.Topology](ctx, s.cache, cacheKey); ok {
 		return cached, nil
 	}
@@ -135,9 +138,9 @@ func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.To
 		return nil
 	})
 
-	// 2. Один скан бакетов spine_upstream_duration_seconds_bucket и для всех рёбер, и для глобального Summary
+	// 2. Один скан бакетов гистограммы задержки апстрима (TTFB или Total) и для всех рёбер, и для глобального Summary
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (caller, target, protocol, le) (rate(spine_upstream_duration_seconds_bucket[%s]))`, win)
+		expr := fmt.Sprintf(`sum by (caller, target, protocol, le) (rate(%s[%s]))`, upstreamBucketMetric(mode), win)
 		samples, err := s.instantQuery(gCtx, expr)
 		if err != nil {
 			return err
@@ -248,15 +251,17 @@ func (s *Service) GetTopology(ctx context.Context, window string) (*promModel.To
 
 func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter) (*promModel.MethodsOverview, error) {
 	win := normalizeWindow(filter.Window)
+	mode := normalizeLatencyMode(filter.LatencyMode)
 	out := &promModel.MethodsOverview{
-		Configured: s.IsConfigured(),
-		Window:     win,
+		Configured:  s.IsConfigured(),
+		Window:      win,
+		LatencyMode: mode,
 	}
 	if !s.IsConfigured() {
 		return out, nil
 	}
 
-	cacheKey := methodsCacheKey(win, filter)
+	cacheKey := methodsCacheKey(win, mode, filter)
 	if cached, ok := cacheGet[promModel.MethodsOverview](ctx, s.cache, cacheKey); ok {
 		return cached, nil
 	}
@@ -338,7 +343,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 
 	// 2. Один скан бакетов для расчёта перцентилей задержек по методам (p50, p95, p99) в Go
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (caller, target, protocol, method, le) (rate(spine_upstream_duration_seconds_bucket{%s}[%s]))`, histFilter, win)
+		expr := fmt.Sprintf(`sum by (caller, target, protocol, method, le) (rate(%s{%s}[%s]))`, upstreamBucketMetric(mode), histFilter, win)
 		samples, err := s.instantQuery(gCtx, expr)
 		if err != nil {
 			return err
@@ -464,7 +469,8 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 	}
 
 	win := normalizeWindow(filter.Window)
-	cacheKey := seriesCacheKey(win, filter)
+	mode := normalizeLatencyMode(filter.LatencyMode)
+	cacheKey := seriesCacheKey(win, mode, filter)
 	if cached, ok := cacheGet[promModel.Series](ctx, s.cache, cacheKey); ok {
 		return cached, nil
 	}
@@ -527,9 +533,9 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 		return nil
 	})
 
-	// 2. Один query_range бакетов spine_upstream_duration_seconds_bucket для p50/p95/p99
+	// 2. Один query_range бакетов гистограммы задержки апстрима (TTFB или Total) для p50/p95/p99
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (le) (rate(spine_upstream_duration_seconds_bucket{%s}[%s]))`, lblFilter, rateWin)
+		expr := fmt.Sprintf(`sum by (le) (rate(%s{%s}[%s]))`, upstreamBucketMetric(mode), lblFilter, rateWin)
 		samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
 		if err != nil {
 			return err
@@ -695,6 +701,20 @@ func normalizeWindow(w string) string {
 	}
 }
 
+func normalizeLatencyMode(m string) string {
+	if strings.EqualFold(strings.TrimSpace(m), constant.LatencyModeTotal) {
+		return constant.LatencyModeTotal
+	}
+	return constant.LatencyModeTTFB
+}
+
+func upstreamBucketMetric(latencyMode string) string {
+	if latencyMode == constant.LatencyModeTotal {
+		return "spine_upstream_duration_seconds_bucket"
+	}
+	return "spine_upstream_ttfb_seconds_bucket"
+}
+
 func windowRangeParams(w string) (dur time.Duration, stepSec int64, rateWin string) {
 	switch normalizeWindow(w) {
 	case "15m":
@@ -798,18 +818,20 @@ func cacheSet(ctx context.Context, c CacheI, key string, val any) {
 	}
 }
 
-func methodsCacheKey(win string, f promModel.MethodsFilter) string {
+func methodsCacheKey(win, mode string, f promModel.MethodsFilter) string {
 	v := url.Values{}
 	v.Set("w", win)
+	v.Set("lm", mode)
 	v.Set("c", strings.TrimSpace(f.Caller))
 	v.Set("t", strings.TrimSpace(f.Target))
 	v.Set("p", strings.TrimSpace(f.Protocol))
 	return "spine:prom:methods:" + v.Encode()
 }
 
-func seriesCacheKey(win string, f promModel.SeriesFilter) string {
+func seriesCacheKey(win, mode string, f promModel.SeriesFilter) string {
 	v := url.Values{}
 	v.Set("w", win)
+	v.Set("lm", mode)
 	v.Set("c", strings.TrimSpace(f.Caller))
 	v.Set("t", strings.TrimSpace(f.Target))
 	v.Set("p", strings.TrimSpace(f.Protocol))

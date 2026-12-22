@@ -28,11 +28,11 @@ func New(prom PrometheusClientI, svcSvc SvcServiceI, sessionSvc SessionServiceI)
 	}
 }
 
-func (u *Usecase) GetTopology(ctx context.Context, window string) (*promModel.Topology, error) {
+func (u *Usecase) GetTopology(ctx context.Context, window, latencyMode string) (*promModel.Topology, error) {
 	if !u.sessionSvc.CtxIsAuthed(ctx) {
 		return nil, errs.NotAuthorized
 	}
-	res, err := u.prom.GetTopology(ctx, window)
+	res, err := u.prom.GetTopology(ctx, window, latencyMode)
 	if err != nil {
 		return nil, fmt.Errorf("prom.GetTopology: %w", err)
 	}

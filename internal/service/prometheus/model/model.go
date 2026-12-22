@@ -7,6 +7,7 @@ type Topology struct {
 	Available    bool
 	ErrorMessage string
 	Window       string
+	LatencyMode  string
 	Summary      Summary
 	Edges        []Edge
 	Nodes        []Node
@@ -45,11 +46,12 @@ type Edge struct {
 }
 
 type SeriesFilter struct {
-	Window   string
-	Caller   string
-	Target   string
-	Protocol string
-	Method   string
+	Window      string
+	LatencyMode string
+	Caller      string
+	Target      string
+	Protocol    string
+	Method      string
 }
 
 type Series struct {
@@ -73,10 +75,11 @@ type LatencyPoint struct {
 }
 
 type MethodsFilter struct {
-	Window   string
-	Caller   string
-	Target   string
-	Protocol string
+	Window      string
+	LatencyMode string
+	Caller      string
+	Target      string
+	Protocol    string
 }
 
 type MethodsOverview struct {
@@ -84,6 +87,7 @@ type MethodsOverview struct {
 	Available    bool
 	ErrorMessage string
 	Window       string
+	LatencyMode  string
 	Methods      []MethodStat
 	TopRPS       []MethodStat
 	TopSlow      []MethodStat

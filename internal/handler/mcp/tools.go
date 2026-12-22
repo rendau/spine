@@ -683,7 +683,8 @@ func (s *sessionServer) getStatus(ctx context.Context, req *mcpsdk.CallToolReque
 // ── Monitoring / Prometheus ─────────────────────────────
 
 type TopologyIn struct {
-	Window string `json:"window,omitempty" jsonschema:"time window: '5m' | '15m' (default) | '1h' | '24h'"`
+	Window      string `json:"window,omitempty" jsonschema:"time window: '5m' | '15m' (default) | '1h' | '24h'"`
+	LatencyMode string `json:"latency_mode,omitempty" jsonschema:"latency metric: 'ttfb' (default, pure time-to-first-byte) | 'total' (full response including body download)"`
 }
 
 type TopologySummaryOut struct {
@@ -716,6 +717,7 @@ type TopologyOut struct {
 	PrometheusAvailable  bool               `json:"prometheus_available"`
 	ErrorMessage         string             `json:"error_message,omitempty"`
 	Window               string             `json:"window"`
+	LatencyMode          string             `json:"latency_mode"`
 	Summary              TopologySummaryOut `json:"summary"`
 	Edges                []TopologyEdgeOut  `json:"edges"`
 }
@@ -727,7 +729,7 @@ func (s *sessionServer) getTopology(ctx context.Context, req *mcpsdk.CallToolReq
 	}
 
 	win := cmp.Or(strings.TrimSpace(in.Window), "15m")
-	res, err := s.h.monitoringUc.GetTopology(ctx, win)
+	res, err := s.h.monitoringUc.GetTopology(ctx, win, in.LatencyMode)
 	if err != nil {
 		return nil, TopologyOut{}, toolErr(err)
 	}
@@ -737,6 +739,7 @@ func (s *sessionServer) getTopology(ctx context.Context, req *mcpsdk.CallToolReq
 		PrometheusAvailable:  res.Available,
 		ErrorMessage:         res.ErrorMessage,
 		Window:               res.Window,
+		LatencyMode:          res.LatencyMode,
 		Summary: TopologySummaryOut{
 			TotalRps:       res.Summary.TotalRPS,
 			ErrorRps:       res.Summary.ErrorRPS,
@@ -766,11 +769,12 @@ func (s *sessionServer) getTopology(ctx context.Context, req *mcpsdk.CallToolReq
 }
 
 type SeriesIn struct {
-	Window   string `json:"window,omitempty" jsonschema:"time window: '5m' | '15m' (default) | '1h' | '24h'"`
-	Caller   string `json:"caller,omitempty" jsonschema:"optional caller pod/service filter"`
-	Target   string `json:"target,omitempty" jsonschema:"optional target service alias filter"`
-	Protocol string `json:"protocol,omitempty" jsonschema:"optional protocol filter: 'http' | 'grpc'"`
-	Method   string `json:"method,omitempty" jsonschema:"optional normalized method/route filter"`
+	Window      string `json:"window,omitempty" jsonschema:"time window: '5m' | '15m' (default) | '1h' | '24h'"`
+	LatencyMode string `json:"latency_mode,omitempty" jsonschema:"latency metric: 'ttfb' (default, pure time-to-first-byte) | 'total' (full response including body download)"`
+	Caller      string `json:"caller,omitempty" jsonschema:"optional caller pod/service filter"`
+	Target      string `json:"target,omitempty" jsonschema:"optional target service alias filter"`
+	Protocol    string `json:"protocol,omitempty" jsonschema:"optional protocol filter: 'http' | 'grpc'"`
+	Method      string `json:"method,omitempty" jsonschema:"optional normalized method/route filter"`
 }
 
 type RpsPointOut struct {
@@ -801,11 +805,12 @@ func (s *sessionServer) getTrafficSeries(ctx context.Context, req *mcpsdk.CallTo
 
 	win := cmp.Or(strings.TrimSpace(in.Window), "15m")
 	res, err := s.h.monitoringUc.GetSeries(ctx, promModel.SeriesFilter{
-		Window:   win,
-		Caller:   strings.TrimSpace(in.Caller),
-		Target:   strings.TrimSpace(in.Target),
-		Protocol: strings.TrimSpace(in.Protocol),
-		Method:   strings.TrimSpace(in.Method),
+		Window:      win,
+		LatencyMode: strings.TrimSpace(in.LatencyMode),
+		Caller:      strings.TrimSpace(in.Caller),
+		Target:      strings.TrimSpace(in.Target),
+		Protocol:    strings.TrimSpace(in.Protocol),
+		Method:      strings.TrimSpace(in.Method),
 	})
 	if err != nil {
 		return nil, SeriesOut{}, toolErr(err)

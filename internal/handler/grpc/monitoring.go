@@ -19,7 +19,7 @@ func NewMonitoring(uc *usecase.Usecase) *Monitoring {
 }
 
 func (h *Monitoring) GetTopology(ctx context.Context, req *proto.MonitoringTopologyReq) (*proto.MonitoringTopologyRep, error) {
-	res, err := h.usecase.GetTopology(ctx, req.GetWindow())
+	res, err := h.usecase.GetTopology(ctx, req.GetWindow(), req.GetLatencyMode())
 	if err != nil {
 		return nil, err
 	}
@@ -28,11 +28,12 @@ func (h *Monitoring) GetTopology(ctx context.Context, req *proto.MonitoringTopol
 
 func (h *Monitoring) GetSeries(ctx context.Context, req *proto.MonitoringSeriesReq) (*proto.MonitoringSeriesRep, error) {
 	res, err := h.usecase.GetSeries(ctx, promModel.SeriesFilter{
-		Window:   req.GetWindow(),
-		Caller:   req.GetCaller(),
-		Target:   req.GetTarget(),
-		Protocol: req.GetProtocol(),
-		Method:   req.GetMethod(),
+		Window:      req.GetWindow(),
+		LatencyMode: req.GetLatencyMode(),
+		Caller:      req.GetCaller(),
+		Target:      req.GetTarget(),
+		Protocol:    req.GetProtocol(),
+		Method:      req.GetMethod(),
 	})
 	if err != nil {
 		return nil, err
@@ -42,10 +43,11 @@ func (h *Monitoring) GetSeries(ctx context.Context, req *proto.MonitoringSeriesR
 
 func (h *Monitoring) GetMethods(ctx context.Context, req *proto.MonitoringMethodsReq) (*proto.MonitoringMethodsRep, error) {
 	res, err := h.usecase.GetMethods(ctx, promModel.MethodsFilter{
-		Window:   req.GetWindow(),
-		Caller:   req.GetCaller(),
-		Target:   req.GetTarget(),
-		Protocol: req.GetProtocol(),
+		Window:      req.GetWindow(),
+		LatencyMode: req.GetLatencyMode(),
+		Caller:      req.GetCaller(),
+		Target:      req.GetTarget(),
+		Protocol:    req.GetProtocol(),
 	})
 	if err != nil {
 		return nil, err

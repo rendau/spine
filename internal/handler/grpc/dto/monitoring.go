@@ -39,6 +39,7 @@ func EncodeMonitoringTopologyRep(v *promModel.Topology) *proto.MonitoringTopolog
 		PrometheusAvailable:  v.Available,
 		ErrorMessage:         v.ErrorMessage,
 		Window:               v.Window,
+		LatencyMode:          v.LatencyMode,
 		Summary: &proto.MonitoringSummary{
 			TotalRps:       v.Summary.TotalRPS,
 			ErrorRps:       v.Summary.ErrorRPS,
@@ -119,6 +120,7 @@ func EncodeMonitoringMethodsRep(v *promModel.MethodsOverview) *proto.MonitoringM
 		PrometheusAvailable:  v.Available,
 		ErrorMessage:         v.ErrorMessage,
 		Window:               v.Window,
+		LatencyMode:          v.LatencyMode,
 		Methods:              lo.Map(v.Methods, EncodeMonitoringMethodStat),
 		TopRps:               lo.Map(v.TopRPS, EncodeMonitoringMethodStat),
 		TopSlow:              lo.Map(v.TopSlow, EncodeMonitoringMethodStat),

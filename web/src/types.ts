@@ -111,6 +111,8 @@ export interface RouterListRep {
   results: RouterStateItem[]
 }
 
+export type LatencyMode = 'ttfb' | 'total'
+
 export interface MonitoringSummary {
   total_rps: number
   error_rps: number
@@ -148,6 +150,7 @@ export interface MonitoringTopologyRep {
   prometheus_available: boolean
   error_message: string
   window: string
+  latency_mode?: string
   summary: MonitoringSummary
   edges: MonitoringEdge[]
   nodes?: MonitoringNode[]
@@ -199,6 +202,7 @@ export interface MonitoringMethodsRep {
   prometheus_available: boolean
   error_message: string
   window: string
+  latency_mode?: string
   methods: MonitoringMethodStat[]
   top_rps: MonitoringMethodStat[]
   top_slow: MonitoringMethodStat[]

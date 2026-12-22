@@ -197,6 +197,13 @@
             "in": "query",
             "required": false,
             "type": "string"
+          },
+          {
+            "name": "latency_mode",
+            "description": "\"ttfb\" | \"total\"",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -251,6 +258,13 @@
             "in": "query",
             "required": false,
             "type": "string"
+          },
+          {
+            "name": "latency_mode",
+            "description": "\"ttfb\" | \"total\"",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -279,6 +293,13 @@
           {
             "name": "window",
             "description": "\"5m\" | \"15m\" | \"1h\" | \"24h\"",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "latency_mode",
+            "description": "\"ttfb\" | \"total\"",
             "in": "query",
             "required": false,
             "type": "string"
@@ -1394,6 +1415,9 @@
             "type": "object",
             "$ref": "#/definitions/spine_v1MonitoringMethodStat"
           }
+        },
+        "latency_mode": {
+          "type": "string"
         }
       }
     },
@@ -1529,6 +1553,9 @@
             "type": "object",
             "$ref": "#/definitions/spine_v1MonitoringNode"
           }
+        },
+        "latency_mode": {
+          "type": "string"
         }
       }
     },

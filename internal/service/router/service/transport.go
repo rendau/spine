@@ -27,6 +27,7 @@ type reqMeta struct {
 	route        *compiledRoute
 	port         int32
 	isGRPC       bool
+	ttfbNano     atomic.Int64
 	upstreamNano atomic.Int64
 	httpStatus   atomic.Int32
 	grpcCodeStr  atomic.Value // string
@@ -314,26 +315,11 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		var connReused atomic.Bool
 		var staleIdleClosed atomic.Bool
 		var wroteReqErr atomic.Pointer[error]
+		var wroteHeadersAt atomic.Int64
+		var wroteReqAt atomic.Int64
+		var firstByteAt atomic.Int64
 
-		traceCtx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-			GotConn: func(info httptrace.GotConnInfo) {
-				connReused.Store(info.Reused)
-				staleIdleClosed.Store(false)
-				wroteReqErr.Store(nil)
-				if info.Reused && !meta.isGRPC && !meta.route.route.TlsEnabled && isIdleTCPConnDead(info.Conn) {
-					staleIdleClosed.Store(true)
-					_ = info.Conn.Close()
-				}
-			},
-			WroteRequest: func(info httptrace.WroteRequestInfo) {
-				if info.Err != nil {
-					errCopy := info.Err
-					wroteReqErr.Store(&errCopy)
-				}
-			},
-		})
-
-		attemptReq := req.Clone(traceCtx)
+		attemptReq := req.Clone(req.Context())
 		attemptReq.URL.Scheme = scheme
 		attemptReq.URL.Host = cand.addr
 		if meta.route.route.Kind == constant.SvcKindExternal {
@@ -358,10 +344,59 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 
 		start := time.Now()
+		sinceStart := func() int64 {
+			return max(time.Since(start).Nanoseconds(), 1)
+		}
+		traceCtx := httptrace.WithClientTrace(attemptReq.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				connReused.Store(info.Reused)
+				staleIdleClosed.Store(false)
+				wroteReqErr.Store(nil)
+				wroteHeadersAt.Store(0)
+				wroteReqAt.Store(0)
+				firstByteAt.Store(0)
+				if info.Reused && !meta.isGRPC && !meta.route.route.TlsEnabled && isIdleTCPConnDead(info.Conn) {
+					staleIdleClosed.Store(true)
+					_ = info.Conn.Close()
+				}
+			},
+			WroteHeaders: func() {
+				wroteHeadersAt.CompareAndSwap(0, sinceStart())
+			},
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err != nil {
+					errCopy := info.Err
+					wroteReqErr.Store(&errCopy)
+				} else {
+					wroteReqAt.Store(sinceStart())
+				}
+			},
+			GotFirstResponseByte: func() {
+				firstByteAt.CompareAndSwap(0, sinceStart())
+			},
+		})
+		attemptReq = attemptReq.WithContext(traceCtx)
+
 		res, err := baseTr.RoundTrip(attemptReq)
-		meta.upstreamNano.Add(time.Since(start).Nanoseconds())
+		rtElapsed := max(time.Since(start).Nanoseconds(), 1)
+		meta.upstreamNano.Add(rtElapsed)
+
+		calcAttemptTTFB := func() int64 {
+			fb := firstByteAt.Load()
+			if fb <= 0 || fb > rtElapsed {
+				fb = rtElapsed
+			}
+			var reqSent int64
+			if wr := wroteReqAt.Load(); wr > 0 && wr <= fb {
+				reqSent = wr
+			} else if wh := wroteHeadersAt.Load(); wh > 0 && wh <= fb {
+				reqSent = wh
+			}
+			return max(fb-reqSent, 1)
+		}
 
 		if err == nil {
+			meta.ttfbNano.Store(calcAttemptTTFB())
 			if cur := activeAB.Load(); cur != nil {
 				cur.allowClose.Store(true)
 			}
@@ -410,6 +445,9 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				goto retrySameCandidate
 			}
 			continue
+		}
+		if wroteHeadersAt.Load() > 0 || wroteReqAt.Load() > 0 {
+			meta.ttfbNano.Store(calcAttemptTTFB())
 		}
 		break
 	}

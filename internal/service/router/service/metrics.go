@@ -6,6 +6,7 @@ import (
 
 type routerMetrics struct {
 	requestTotal     *prometheus.CounterVec
+	upstreamTTFB     *prometheus.HistogramVec
 	upstreamDuration *prometheus.HistogramVec
 	proxyOverhead    *prometheus.HistogramVec
 	activeRequests   *prometheus.GaugeVec
@@ -18,6 +19,14 @@ func newRouterMetrics(reg prometheus.Registerer) *routerMetrics {
 			Name: "spine_request_total",
 			Help: "Total number of requests proxied by spine-sync-router.",
 		}, []string{"protocol", "caller", "target", "method", "status", "code"}),
+
+		upstreamTTFB: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "spine_upstream_ttfb_seconds",
+			Help: "Pure upstream service time-to-first-byte (TTFB) in seconds.",
+			Buckets: []float64{
+				0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
+			},
+		}, []string{"protocol", "caller", "target", "method"}),
 
 		upstreamDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "spine_upstream_duration_seconds",
@@ -49,6 +58,7 @@ func newRouterMetrics(reg prometheus.Registerer) *routerMetrics {
 	if reg != nil {
 		reg.MustRegister(
 			m.requestTotal,
+			m.upstreamTTFB,
 			m.upstreamDuration,
 			m.proxyOverhead,
 			m.activeRequests,

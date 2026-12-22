@@ -8,7 +8,7 @@ import (
 )
 
 type PrometheusClientI interface {
-	GetTopology(ctx context.Context, window string) (*promModel.Topology, error)
+	GetTopology(ctx context.Context, window, latencyMode string) (*promModel.Topology, error)
 	GetSeries(ctx context.Context, filter promModel.SeriesFilter) (*promModel.Series, error)
 	GetMethods(ctx context.Context, filter promModel.MethodsFilter) (*promModel.MethodsOverview, error)
 }

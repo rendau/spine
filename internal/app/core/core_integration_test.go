@@ -107,9 +107,27 @@ func TestCoreAndRouterEndToEnd(t *testing.T) {
 			]}}`))
 			return
 		}
+		if strings.Contains(q, "spine_upstream_ttfb_seconds_bucket") {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.01"},"value":[1700000000,"9.5"]},
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.05"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
+			]}}`))
+			return
+		}
+		if strings.Contains(q, "spine_upstream_duration_seconds_bucket") {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.25"},"value":[1700000000,"9.5"]},
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.5"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
+			]}}`))
+			return
+		}
 		if strings.Contains(q, "spine_proxy_overhead_seconds_bucket") {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{},"value":[1700000000,"0.00021"]}
+				{"metric":{"le":"0.00021"},"value":[1700000000,"9.5"]},
+				{"metric":{"le":"0.0005"},"value":[1700000000,"10"]},
+				{"metric":{"le":"+Inf"},"value":[1700000000,"10"]}
 			]}}`))
 			return
 		}
@@ -320,12 +338,19 @@ func TestCoreAndRouterEndToEnd(t *testing.T) {
 		return code == http.StatusOK && strings.Contains(string(rBody), `"router_id":"router-pod-1"`)
 	}, 3*time.Second, 50*time.Millisecond)
 
-	// 8. Проверяем GET /api/monitoring/topology
+	// 8. Проверяем GET /api/monitoring/topology (по умолчанию TTFB, а также переключение на total)
 	stCode, body = doJSON(t, hc, http.MethodGet, httpCore.URL+"/api/monitoring/topology?window=5m", nil, authCookie)
 	require.Equal(t, http.StatusOK, stCode, string(body))
 	assert.Contains(t, string(body), `"caller":"checkout"`)
 	assert.Contains(t, string(body), `"target":"billing"`)
+	assert.Contains(t, string(body), `"latency_mode":"ttfb"`)
+	assert.Contains(t, string(body), `"p95_upstream_ms":10`)
 	assert.Contains(t, string(body), `"p95_overhead_ms":0.21`)
+
+	stCode, body = doJSON(t, hc, http.MethodGet, httpCore.URL+"/api/monitoring/topology?window=5m&latency_mode=total", nil, authCookie)
+	require.Equal(t, http.StatusOK, stCode, string(body))
+	assert.Contains(t, string(body), `"latency_mode":"total"`)
+	assert.Contains(t, string(body), `"p95_upstream_ms":250`)
 
 	// 9. Logout стирает куку
 	logoutReq, err := http.NewRequest(http.MethodPost, httpCore.URL+"/api/usr/logout", nil)

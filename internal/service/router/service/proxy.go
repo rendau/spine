@@ -171,7 +171,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	methodLabel := s.methodLim.resolve(targetLabel, rawMethodLabel, isGRPC, httpVerb)
 
 	if route == nil {
-		s.observeRequest(protocol, caller, localConstant.TargetUnknown, methodLabel, isGRPC, http.StatusNotFound, codes.Unimplemented, totalStart, 0)
+		s.observeRequest(protocol, caller, localConstant.TargetUnknown, methodLabel, isGRPC, http.StatusNotFound, codes.Unimplemented, totalStart, 0, 0)
 		if isGRPC {
 			writeGRPCError(w, codes.Unimplemented, "unknown spine target service for authority "+r.Host)
 		} else {
@@ -182,7 +182,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	port := route.selectPort(isGRPC)
 	if port <= 0 && !hasExplicitPort(route.fallbackHost()) {
-		s.observeRequest(protocol, caller, targetLabel, methodLabel, isGRPC, http.StatusBadGateway, codes.Unavailable, totalStart, 0)
+		s.observeRequest(protocol, caller, targetLabel, methodLabel, isGRPC, http.StatusBadGateway, codes.Unavailable, totalStart, 0, 0)
 		if isGRPC {
 			writeGRPCError(w, codes.Unavailable, "target port is not configured for "+targetLabel)
 		} else {
@@ -211,15 +211,16 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
 
 	upstreamDur := time.Duration(meta.upstreamNano.Load())
+	ttfbDur := min(time.Duration(meta.ttfbNano.Load()), upstreamDur)
 	if isGRPC {
 		grpcCode := parseGRPCCode(meta.getGrpcStatus(), meta.proxyFailed.Load())
-		s.observeRequest(protocol, caller, targetLabel, methodLabel, true, int(meta.httpStatus.Load()), grpcCode, totalStart, upstreamDur)
+		s.observeRequest(protocol, caller, targetLabel, methodLabel, true, int(meta.httpStatus.Load()), grpcCode, totalStart, ttfbDur, upstreamDur)
 	} else {
 		httpCode := int(meta.httpStatus.Load())
 		if httpCode == 0 {
 			httpCode = http.StatusOK
 		}
-		s.observeRequest(protocol, caller, targetLabel, methodLabel, false, httpCode, codes.OK, totalStart, upstreamDur)
+		s.observeRequest(protocol, caller, targetLabel, methodLabel, false, httpCode, codes.OK, totalStart, ttfbDur, upstreamDur)
 	}
 }
 
@@ -229,6 +230,7 @@ func (s *Service) observeRequest(
 	httpCode int,
 	grpcCode codes.Code,
 	totalStart time.Time,
+	ttfbDur time.Duration,
 	upstreamDur time.Duration,
 ) {
 	totalDur := time.Since(totalStart)
@@ -252,6 +254,9 @@ func (s *Service) observeRequest(
 	}
 
 	s.metrics.requestTotal.WithLabelValues(protocol, caller, target, method, statusLabel, codeLabel).Inc()
+	if ttfbDur > 0 {
+		s.metrics.upstreamTTFB.WithLabelValues(protocol, caller, target, method).Observe(ttfbDur.Seconds())
+	}
 	if upstreamDur > 0 {
 		s.metrics.upstreamDuration.WithLabelValues(protocol, caller, target, method).Observe(upstreamDur.Seconds())
 	}

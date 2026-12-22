@@ -19,6 +19,9 @@ const (
 	ProtocolHTTP = "http"
 	ProtocolGRPC = "grpc"
 
+	LatencyModeTTFB  = "ttfb"
+	LatencyModeTotal = "total"
+
 	RouterStatusOnline = "online"
 	RouterStatusStale  = "stale"
 

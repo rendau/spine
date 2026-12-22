@@ -24,7 +24,8 @@ const (
 
 type MonitoringTopologyReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Window        *string                `protobuf:"bytes,1,opt,name=window,proto3,oneof" json:"window,omitempty"` // "5m" | "15m" | "1h" | "24h"
+	Window        *string                `protobuf:"bytes,1,opt,name=window,proto3,oneof" json:"window,omitempty"`                              // "5m" | "15m" | "1h" | "24h"
+	LatencyMode   *string                `protobuf:"bytes,2,opt,name=latency_mode,json=latencyMode,proto3,oneof" json:"latency_mode,omitempty"` // "ttfb" | "total"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -66,6 +67,13 @@ func (x *MonitoringTopologyReq) GetWindow() string {
 	return ""
 }
 
+func (x *MonitoringTopologyReq) GetLatencyMode() string {
+	if x != nil && x.LatencyMode != nil {
+		return *x.LatencyMode
+	}
+	return ""
+}
+
 type MonitoringTopologyRep struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	PrometheusConfigured bool                   `protobuf:"varint,1,opt,name=prometheus_configured,json=prometheusConfigured,proto3" json:"prometheus_configured,omitempty"`
@@ -75,6 +83,7 @@ type MonitoringTopologyRep struct {
 	Summary              *MonitoringSummary     `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
 	Edges                []*MonitoringEdge      `protobuf:"bytes,6,rep,name=edges,proto3" json:"edges,omitempty"`
 	Nodes                []*MonitoringNode      `protobuf:"bytes,7,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	LatencyMode          string                 `protobuf:"bytes,8,opt,name=latency_mode,json=latencyMode,proto3" json:"latency_mode,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -156,6 +165,13 @@ func (x *MonitoringTopologyRep) GetNodes() []*MonitoringNode {
 		return x.Nodes
 	}
 	return nil
+}
+
+func (x *MonitoringTopologyRep) GetLatencyMode() string {
+	if x != nil {
+		return x.LatencyMode
+	}
+	return ""
 }
 
 type MonitoringNode struct {
@@ -457,6 +473,7 @@ type MonitoringSeriesReq struct {
 	Target        *string                `protobuf:"bytes,3,opt,name=target,proto3,oneof" json:"target,omitempty"`
 	Protocol      *string                `protobuf:"bytes,4,opt,name=protocol,proto3,oneof" json:"protocol,omitempty"`
 	Method        *string                `protobuf:"bytes,5,opt,name=method,proto3,oneof" json:"method,omitempty"`
+	LatencyMode   *string                `protobuf:"bytes,6,opt,name=latency_mode,json=latencyMode,proto3,oneof" json:"latency_mode,omitempty"` // "ttfb" | "total"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -522,6 +539,13 @@ func (x *MonitoringSeriesReq) GetProtocol() string {
 func (x *MonitoringSeriesReq) GetMethod() string {
 	if x != nil && x.Method != nil {
 		return *x.Method
+	}
+	return ""
+}
+
+func (x *MonitoringSeriesReq) GetLatencyMode() string {
+	if x != nil && x.LatencyMode != nil {
+		return *x.LatencyMode
 	}
 	return ""
 }
@@ -728,6 +752,7 @@ type MonitoringMethodsReq struct {
 	Caller        *string                `protobuf:"bytes,2,opt,name=caller,proto3,oneof" json:"caller,omitempty"`
 	Target        *string                `protobuf:"bytes,3,opt,name=target,proto3,oneof" json:"target,omitempty"`
 	Protocol      *string                `protobuf:"bytes,4,opt,name=protocol,proto3,oneof" json:"protocol,omitempty"`
+	LatencyMode   *string                `protobuf:"bytes,5,opt,name=latency_mode,json=latencyMode,proto3,oneof" json:"latency_mode,omitempty"` // "ttfb" | "total"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -790,6 +815,13 @@ func (x *MonitoringMethodsReq) GetProtocol() string {
 	return ""
 }
 
+func (x *MonitoringMethodsReq) GetLatencyMode() string {
+	if x != nil && x.LatencyMode != nil {
+		return *x.LatencyMode
+	}
+	return ""
+}
+
 type MonitoringMethodsRep struct {
 	state                protoimpl.MessageState  `protogen:"open.v1"`
 	PrometheusConfigured bool                    `protobuf:"varint,1,opt,name=prometheus_configured,json=prometheusConfigured,proto3" json:"prometheus_configured,omitempty"`
@@ -800,6 +832,7 @@ type MonitoringMethodsRep struct {
 	TopRps               []*MonitoringMethodStat `protobuf:"bytes,6,rep,name=top_rps,json=topRps,proto3" json:"top_rps,omitempty"`
 	TopSlow              []*MonitoringMethodStat `protobuf:"bytes,7,rep,name=top_slow,json=topSlow,proto3" json:"top_slow,omitempty"`
 	TopErrors            []*MonitoringMethodStat `protobuf:"bytes,8,rep,name=top_errors,json=topErrors,proto3" json:"top_errors,omitempty"`
+	LatencyMode          string                  `protobuf:"bytes,9,opt,name=latency_mode,json=latencyMode,proto3" json:"latency_mode,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -888,6 +921,13 @@ func (x *MonitoringMethodsRep) GetTopErrors() []*MonitoringMethodStat {
 		return x.TopErrors
 	}
 	return nil
+}
+
+func (x *MonitoringMethodsRep) GetLatencyMode() string {
+	if x != nil {
+		return x.LatencyMode
+	}
+	return ""
 }
 
 type MonitoringMethodStat struct {
@@ -1086,10 +1126,12 @@ var File_spine_v1_monitoring_proto protoreflect.FileDescriptor
 
 const file_spine_v1_monitoring_proto_rawDesc = "" +
 	"\n" +
-	"\x19spine_v1/monitoring.proto\x12\bspine_v1\x1a\x1cgoogle/api/annotations.proto\"?\n" +
+	"\x19spine_v1/monitoring.proto\x12\bspine_v1\x1a\x1cgoogle/api/annotations.proto\"x\n" +
 	"\x15MonitoringTopologyReq\x12\x1b\n" +
-	"\x06window\x18\x01 \x01(\tH\x00R\x06window\x88\x01\x01B\t\n" +
-	"\a_window\"\xd3\x02\n" +
+	"\x06window\x18\x01 \x01(\tH\x00R\x06window\x88\x01\x01\x12&\n" +
+	"\flatency_mode\x18\x02 \x01(\tH\x01R\vlatencyMode\x88\x01\x01B\t\n" +
+	"\a_windowB\x0f\n" +
+	"\r_latency_mode\"\xf6\x02\n" +
 	"\x15MonitoringTopologyRep\x123\n" +
 	"\x15prometheus_configured\x18\x01 \x01(\bR\x14prometheusConfigured\x121\n" +
 	"\x14prometheus_available\x18\x02 \x01(\bR\x13prometheusAvailable\x12#\n" +
@@ -1097,7 +1139,8 @@ const file_spine_v1_monitoring_proto_rawDesc = "" +
 	"\x06window\x18\x04 \x01(\tR\x06window\x125\n" +
 	"\asummary\x18\x05 \x01(\v2\x1b.spine_v1.MonitoringSummaryR\asummary\x12.\n" +
 	"\x05edges\x18\x06 \x03(\v2\x18.spine_v1.MonitoringEdgeR\x05edges\x12.\n" +
-	"\x05nodes\x18\a \x03(\v2\x18.spine_v1.MonitoringNodeR\x05nodes\"n\n" +
+	"\x05nodes\x18\a \x03(\v2\x18.spine_v1.MonitoringNodeR\x05nodes\x12!\n" +
+	"\flatency_mode\x18\b \x01(\tR\vlatencyMode\"n\n" +
 	"\x0eMonitoringNode\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +
@@ -1128,18 +1171,20 @@ const file_spine_v1_monitoring_proto_rawDesc = "" +
 	"error_rate\x18\x06 \x01(\x01R\terrorRate\x12&\n" +
 	"\x0fp50_upstream_ms\x18\a \x01(\x01R\rp50UpstreamMs\x12&\n" +
 	"\x0fp95_upstream_ms\x18\b \x01(\x01R\rp95UpstreamMs\x12&\n" +
-	"\x0fp99_upstream_ms\x18\t \x01(\x01R\rp99UpstreamMs\"\xe3\x01\n" +
+	"\x0fp99_upstream_ms\x18\t \x01(\x01R\rp99UpstreamMs\"\x9c\x02\n" +
 	"\x13MonitoringSeriesReq\x12\x1b\n" +
 	"\x06window\x18\x01 \x01(\tH\x00R\x06window\x88\x01\x01\x12\x1b\n" +
 	"\x06caller\x18\x02 \x01(\tH\x01R\x06caller\x88\x01\x01\x12\x1b\n" +
 	"\x06target\x18\x03 \x01(\tH\x02R\x06target\x88\x01\x01\x12\x1f\n" +
 	"\bprotocol\x18\x04 \x01(\tH\x03R\bprotocol\x88\x01\x01\x12\x1b\n" +
-	"\x06method\x18\x05 \x01(\tH\x04R\x06method\x88\x01\x01B\t\n" +
+	"\x06method\x18\x05 \x01(\tH\x04R\x06method\x88\x01\x01\x12&\n" +
+	"\flatency_mode\x18\x06 \x01(\tH\x05R\vlatencyMode\x88\x01\x01B\t\n" +
 	"\a_windowB\t\n" +
 	"\a_callerB\t\n" +
 	"\a_targetB\v\n" +
 	"\t_protocolB\t\n" +
-	"\a_method\"\xce\x01\n" +
+	"\a_methodB\x0f\n" +
+	"\r_latency_mode\"\xce\x01\n" +
 	"\x13MonitoringSeriesRep\x121\n" +
 	"\x14prometheus_available\x18\x01 \x01(\bR\x13prometheusAvailable\x12;\n" +
 	"\n" +
@@ -1154,16 +1199,18 @@ const file_spine_v1_monitoring_proto_rawDesc = "" +
 	"\x0fp50_upstream_ms\x18\x02 \x01(\x01R\rp50UpstreamMs\x12&\n" +
 	"\x0fp95_upstream_ms\x18\x03 \x01(\x01R\rp95UpstreamMs\x12&\n" +
 	"\x0fp95_overhead_ms\x18\x04 \x01(\x01R\rp95OverheadMs\x12&\n" +
-	"\x0fp99_upstream_ms\x18\x05 \x01(\x01R\rp99UpstreamMs\"\xbc\x01\n" +
+	"\x0fp99_upstream_ms\x18\x05 \x01(\x01R\rp99UpstreamMs\"\xf5\x01\n" +
 	"\x14MonitoringMethodsReq\x12\x1b\n" +
 	"\x06window\x18\x01 \x01(\tH\x00R\x06window\x88\x01\x01\x12\x1b\n" +
 	"\x06caller\x18\x02 \x01(\tH\x01R\x06caller\x88\x01\x01\x12\x1b\n" +
 	"\x06target\x18\x03 \x01(\tH\x02R\x06target\x88\x01\x01\x12\x1f\n" +
-	"\bprotocol\x18\x04 \x01(\tH\x03R\bprotocol\x88\x01\x01B\t\n" +
+	"\bprotocol\x18\x04 \x01(\tH\x03R\bprotocol\x88\x01\x01\x12&\n" +
+	"\flatency_mode\x18\x05 \x01(\tH\x04R\vlatencyMode\x88\x01\x01B\t\n" +
 	"\a_windowB\t\n" +
 	"\a_callerB\t\n" +
 	"\a_targetB\v\n" +
-	"\t_protocol\"\xa8\x03\n" +
+	"\t_protocolB\x0f\n" +
+	"\r_latency_mode\"\xcb\x03\n" +
 	"\x14MonitoringMethodsRep\x123\n" +
 	"\x15prometheus_configured\x18\x01 \x01(\bR\x14prometheusConfigured\x121\n" +
 	"\x14prometheus_available\x18\x02 \x01(\bR\x13prometheusAvailable\x12#\n" +
@@ -1173,7 +1220,8 @@ const file_spine_v1_monitoring_proto_rawDesc = "" +
 	"\atop_rps\x18\x06 \x03(\v2\x1e.spine_v1.MonitoringMethodStatR\x06topRps\x129\n" +
 	"\btop_slow\x18\a \x03(\v2\x1e.spine_v1.MonitoringMethodStatR\atopSlow\x12=\n" +
 	"\n" +
-	"top_errors\x18\b \x03(\v2\x1e.spine_v1.MonitoringMethodStatR\ttopErrors\"\xf4\x02\n" +
+	"top_errors\x18\b \x03(\v2\x1e.spine_v1.MonitoringMethodStatR\ttopErrors\x12!\n" +
+	"\flatency_mode\x18\t \x01(\tR\vlatencyMode\"\xf4\x02\n" +
 	"\x14MonitoringMethodStat\x12\x16\n" +
 	"\x06caller\x18\x01 \x01(\tR\x06caller\x12\x16\n" +
 	"\x06target\x18\x02 \x01(\tR\x06target\x12\x1a\n" +

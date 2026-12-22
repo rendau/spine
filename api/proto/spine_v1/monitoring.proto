@@ -28,6 +28,7 @@ service MonitoringService {
 
 message MonitoringTopologyReq {
   optional string window = 1; // "5m" | "15m" | "1h" | "24h"
+  optional string latency_mode = 2; // "ttfb" | "total"
 }
 
 message MonitoringTopologyRep {
@@ -38,6 +39,7 @@ message MonitoringTopologyRep {
   MonitoringSummary summary = 5;
   repeated MonitoringEdge edges = 6;
   repeated MonitoringNode nodes = 7;
+  string latency_mode = 8;
 }
 
 message MonitoringNode {
@@ -78,6 +80,7 @@ message MonitoringSeriesReq {
   optional string target = 3;
   optional string protocol = 4;
   optional string method = 5;
+  optional string latency_mode = 6; // "ttfb" | "total"
 }
 
 message MonitoringSeriesRep {
@@ -105,6 +108,7 @@ message MonitoringMethodsReq {
   optional string caller = 2;
   optional string target = 3;
   optional string protocol = 4;
+  optional string latency_mode = 5; // "ttfb" | "total"
 }
 
 message MonitoringMethodsRep {
@@ -116,6 +120,7 @@ message MonitoringMethodsRep {
   repeated MonitoringMethodStat top_rps = 6;
   repeated MonitoringMethodStat top_slow = 7;
   repeated MonitoringMethodStat top_errors = 8;
+  string latency_mode = 9;
 }
 
 message MonitoringMethodStat {

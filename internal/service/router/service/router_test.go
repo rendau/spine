@@ -699,6 +699,21 @@ func findCounterValue(mfs []*dto.MetricFamily, name string, labels map[string]st
 	return 0
 }
 
+func findHistogramSum(mfs []*dto.MetricFamily, name string, labels map[string]string) (sum float64, count uint64) {
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			if matchLabels(m.GetLabel(), labels) {
+				h := m.GetHistogram()
+				return h.GetSampleSum(), h.GetSampleCount()
+			}
+		}
+	}
+	return 0, 0
+}
+
 func matchLabels(pairs []*dto.LabelPair, want map[string]string) bool {
 	if len(pairs) < len(want) {
 		return false
@@ -987,4 +1002,142 @@ func TestRouter_StaleKeepAliveFailoverOnStreamingPost(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Equal(t, "pod2:"+string(payload), string(got))
 	}
+}
+
+type slowChunkReader struct {
+	chunks int
+	sent   int
+	delay  time.Duration
+}
+
+func (r *slowChunkReader) Read(p []byte) (int, error) {
+	if r.sent >= r.chunks {
+		return 0, io.EOF
+	}
+	time.Sleep(r.delay)
+	r.sent++
+	n := copy(p, "chunk-data;")
+	return n, nil
+}
+
+func TestRouter_TTFBExcludesBodyDownloadAndUpload(t *testing.T) {
+	upstreamLis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer upstreamLis.Close()
+
+	upstreamSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/download":
+				time.Sleep(15 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				for range 3 {
+					time.Sleep(60 * time.Millisecond)
+					_, _ = w.Write([]byte("stream-part\n"))
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+				}
+			case "/upload":
+				_, _ = io.Copy(io.Discard, r.Body)
+				time.Sleep(10 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("uploaded"))
+			}
+		}),
+	}
+	go func() { _ = upstreamSrv.Serve(upstreamLis) }()
+	defer upstreamSrv.Close()
+
+	_, portStr, err := net.SplitHostPort(upstreamLis.Addr().String())
+	require.NoError(t, err)
+	upPort, _ := strconv.Atoi(portStr)
+
+	disc := newFakeDiscovery()
+	disc.SetCaller("127.0.0.1", "media-caller")
+	disc.SetPods("prod", "storage", []string{"127.0.0.1"})
+
+	reg := prometheus.NewRegistry()
+	rtr, err := routerSvc.New(routerSvc.Config{
+		ProxyAddr:         "127.0.0.1:0",
+		SpineDomain:       "spine.dev.local",
+		SnapshotCachePath: filepath.Join(t.TempDir(), "snap.json"),
+	}, disc, reg)
+	require.NoError(t, err)
+	require.NoError(t, rtr.ApplySnapshot(&snapshotModel.Snapshot{
+		Version: 1,
+		Hash:    "ttfb1",
+		Services: []snapshotModel.ServiceRoute{
+			{
+				Id:           1,
+				Alias:        "storage",
+				Kind:         constant.SvcKindK8s,
+				K8sNamespace: "prod",
+				K8sService:   "storage",
+				HttpPort:     int32(upPort),
+				Enabled:      true,
+			},
+		},
+	}, false))
+	require.NoError(t, rtr.Start())
+	defer func() { _ = rtr.Stop(5 * time.Second) }()
+
+	hc := newTestHTTPClient()
+
+	// 1. Быстрый TTFB (~15ms), но долгое скачивание тела ответа (~195ms)
+	dlReq, err := http.NewRequest(http.MethodGet, "http://"+rtr.ProxyAddr()+"/download", nil)
+	require.NoError(t, err)
+	dlReq.Host = "storage.spine.dev.local"
+	dlResp, err := hc.Do(dlReq)
+	require.NoError(t, err)
+	_, err = io.ReadAll(dlResp.Body)
+	_ = dlResp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, dlResp.StatusCode)
+
+	// 2. Медленный upload тела запроса клиентом (~150ms), но быстрый ответ сервиса (~10ms)
+	upReq, err := http.NewRequest(http.MethodPost, "http://"+rtr.ProxyAddr()+"/upload", &slowChunkReader{
+		chunks: 3,
+		delay:  50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	upReq.Host = "storage.spine.dev.local"
+	upResp, err := hc.Do(upReq)
+	require.NoError(t, err)
+	_, err = io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, upResp.StatusCode)
+
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+
+	dlLabels := map[string]string{
+		"protocol": "http",
+		"caller":   "media-caller",
+		"target":   "storage",
+		"method":   "GET /download",
+	}
+	dlTTFB, dlTTFBCount := findHistogramSum(mfs, "spine_upstream_ttfb_seconds", dlLabels)
+	dlTotal, dlTotalCount := findHistogramSum(mfs, "spine_upstream_duration_seconds", dlLabels)
+	require.Equal(t, uint64(1), dlTTFBCount)
+	require.Equal(t, uint64(1), dlTotalCount)
+	assert.Less(t, dlTTFB, 0.09, "TTFB must exclude body download duration")
+	assert.GreaterOrEqual(t, dlTotal, 0.18, "total upstream duration must include body download")
+
+	upLabels := map[string]string{
+		"protocol": "http",
+		"caller":   "media-caller",
+		"target":   "storage",
+		"method":   "POST /upload",
+	}
+	upTTFB, upTTFBCount := findHistogramSum(mfs, "spine_upstream_ttfb_seconds", upLabels)
+	upTotal, upTotalCount := findHistogramSum(mfs, "spine_upstream_duration_seconds", upLabels)
+	require.Equal(t, uint64(1), upTTFBCount)
+	require.Equal(t, uint64(1), upTotalCount)
+	assert.Less(t, upTTFB, 0.08, "TTFB must exclude client request body upload duration")
+	assert.GreaterOrEqual(t, upTotal, 0.15, "total upstream duration includes full RoundTrip")
 }

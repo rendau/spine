@@ -37,6 +37,11 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 					{"metric":{"status":"ok"},"values":[[1700000000,"2.5"],[1700000060,"3.1"]]},
 					{"metric":{"status":"error"},"values":[[1700000000,"0.5"],[1700000060,"0"]]}
 				]}}`))
+			case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket"):
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
+					{"metric":{"le":"0.1"},"values":[[1700000000,"10.0"],[1700000060,"0"]]},
+					{"metric":{"le":"+Inf"},"values":[[1700000000,"10.0"],[1700000060,"0"]]}
+				]}}`))
 			case strings.Contains(q, "spine_upstream_duration_seconds_bucket"):
 				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
 					{"metric":{"le":"0.1"},"values":[[1700000000,"2.0"],[1700000060,"0"]]},
@@ -66,6 +71,24 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 				{"metric":{"caller":"order","target":"billing","protocol":"grpc","status":"ok"},"value":[1700000000,"10.0"]},
 				{"metric":{"caller":"order","target":"billing","protocol":"grpc","status":"error"},"value":[1700000000,"2.0"]},
 				{"metric":{"caller":"checkout","target":"order","protocol":"http","status":"ok"},"value":[1700000000,"25.0"]}
+			]}}`))
+		case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket") && strings.Contains(q, "method"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"0.01"},"value":[1700000000,"0"]},
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"0.1"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"+Inf"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"0.01"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"0.1"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"+Inf"},"value":[1700000000,"10"]}
+			]}}`))
+		case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"0.01"},"value":[1700000000,"0"]},
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"0.1"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"+Inf"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"0.01"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"0.1"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
 			]}}`))
 		case strings.Contains(q, "spine_upstream_duration_seconds_bucket") && strings.Contains(q, "method"):
 			// HoldFunds: 10 запросов в бакете (0.1, 0.5] -> p50 = 0.300s (300ms), p95 = 0.480s (480ms)
@@ -103,10 +126,26 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 
 	svc := promSvc.New(mock.URL, nil)
 
-	// 1. GetTopology: ровно 4 запроса (ни одного histogram_quantile в PromQL)
-	topo, err := svc.GetTopology(context.Background(), "5m")
+	// 1a. GetTopology по умолчанию ("" -> "ttfb"): опрашивает spine_upstream_ttfb_seconds_bucket
+	topoTTFB, err := svc.GetTopology(context.Background(), "5m", "")
+	require.NoError(t, err)
+	require.True(t, topoTTFB.Available)
+	assert.Equal(t, "ttfb", topoTTFB.LatencyMode)
+	assert.Equal(t, 10.0, topoTTFB.Summary.P50UpstreamMs)
+	assert.Equal(t, 91.0, topoTTFB.Summary.P95UpstreamMs)
+
+	mu.Lock()
+	assert.Len(t, seenQueries, 4)
+	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds_bucket")
+	assert.NotContains(t, strings.Join(seenQueries, "\n"), "spine_upstream_duration_seconds_bucket")
+	seenQueries = nil
+	mu.Unlock()
+
+	// 1b. GetTopology в режиме "total": ровно 4 запроса (ни одного histogram_quantile в PromQL)
+	topo, err := svc.GetTopology(context.Background(), "5m", "total")
 	require.NoError(t, err)
 	require.True(t, topo.Available)
+	assert.Equal(t, "total", topo.LatencyMode)
 	require.Len(t, topo.Edges, 2)
 	assert.Equal(t, 37.0, topo.Summary.TotalRPS)
 	assert.Equal(t, 2.0, topo.Summary.ErrorRPS)
@@ -125,8 +164,20 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	seenQueries = nil
 	mu.Unlock()
 
-	// 2. GetMethods: ровно 2 запроса
-	res, err := svc.GetMethods(context.Background(), promModel.MethodsFilter{Window: "15m"})
+	// 2. GetMethods: по умолчанию "ttfb", а при "total" — полное время ответа
+	resTTFB, err := svc.GetMethods(context.Background(), promModel.MethodsFilter{Window: "15m"})
+	require.NoError(t, err)
+	assert.Equal(t, "ttfb", resTTFB.LatencyMode)
+	require.Len(t, resTTFB.TopSlow, 2)
+	assert.Equal(t, 95.5, resTTFB.TopSlow[0].P95UpstreamMs)
+
+	mu.Lock()
+	assert.Len(t, seenQueries, 2)
+	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds_bucket")
+	seenQueries = nil
+	mu.Unlock()
+
+	res, err := svc.GetMethods(context.Background(), promModel.MethodsFilter{Window: "15m", LatencyMode: "total"})
 	require.NoError(t, err)
 	require.True(t, res.Available)
 	require.Len(t, res.Methods, 2)
@@ -158,13 +209,25 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	seenQueries = nil
 	mu.Unlock()
 
-	// 3. GetSeries: ровно 3 query_range запроса
+	// 3. GetSeries: по умолчанию "ttfb", а при "total" — ровно 3 query_range запроса
+	serTTFB, err := svc.GetSeries(context.Background(), promModel.SeriesFilter{Window: "15m"})
+	require.NoError(t, err)
+	require.Len(t, serTTFB.LatencyPoints, 2)
+	assert.Equal(t, 95.0, serTTFB.LatencyPoints[0].P95UpstreamMs)
+
+	mu.Lock()
+	assert.Len(t, seenQueries, 3)
+	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds_bucket")
+	seenQueries = nil
+	mu.Unlock()
+
 	ser, err := svc.GetSeries(context.Background(), promModel.SeriesFilter{
-		Window:   "15m",
-		Caller:   "checkout",
-		Target:   "order",
-		Protocol: "http",
-		Method:   "POST /order/:id",
+		Window:      "15m",
+		LatencyMode: "total",
+		Caller:      "checkout",
+		Target:      "order",
+		Protocol:    "http",
+		Method:      "POST /order/:id",
 	})
 	require.NoError(t, err)
 	require.True(t, ser.Available)
@@ -197,7 +260,8 @@ func TestHistogramQuantileEdgeCases(t *testing.T) {
 				{"metric":{"caller":"a","target":"slow","protocol":"grpc","status":"ok"},"value":[1700000000,"10"]},
 				{"metric":{"caller":"a","target":"jitter","protocol":"http","status":"ok"},"value":[1700000000,"10"]}
 			]}}`))
-		case strings.Contains(q, "spine_upstream_duration_seconds_bucket"):
+		case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket"),
+			strings.Contains(q, "spine_upstream_duration_seconds_bucket"):
 			// slow: 8 из 10 запросов ушли в +Inf (>10s) -> p95 должен ограничиться верхним конечным бакетом 10s (10000ms)
 			// jitter: le=0.25 чуть меньше le=0.1 из-за джиттера экстраполяции rate() -> монотонность выравнивает до 5.0
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
@@ -215,7 +279,7 @@ func TestHistogramQuantileEdgeCases(t *testing.T) {
 	defer mock.Close()
 
 	svc := promSvc.New(mock.URL, nil)
-	topo, err := svc.GetTopology(context.Background(), "5m")
+	topo, err := svc.GetTopology(context.Background(), "5m", "")
 	require.NoError(t, err)
 	require.Len(t, topo.Edges, 2)
 
@@ -291,20 +355,25 @@ func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
 	svc := promSvc.New(mock.URL, cache)
 
 	// 1. Первый вызов GetTopology — промах кэша (4 запроса в Prometheus) + запись с TTL 5s
-	topo1, err := svc.GetTopology(context.Background(), "5m")
+	topo1, err := svc.GetTopology(context.Background(), "5m", "ttfb")
 	require.NoError(t, err)
 	require.True(t, topo1.Available)
 	assert.Equal(t, 12.5, topo1.Summary.TotalRPS)
 	assert.Equal(t, int32(4), promCalls.Load())
 	assert.Equal(t, 5*time.Second, cache.lastTTL)
 
-	// Повторный вызов с тем же окном — попадание в кэш (0 новых запросов в Prometheus), возвращается независимая копия
+	// Повторный вызов с тем же окном и режимом — попадание в кэш (0 новых запросов в Prometheus), возвращается независимая копия
 	topo1.Nodes = []promModel.Node{{Name: "mutated"}}
-	topo2, err := svc.GetTopology(context.Background(), "5m")
+	topo2, err := svc.GetTopology(context.Background(), "5m", "")
 	require.NoError(t, err)
 	assert.Equal(t, 12.5, topo2.Summary.TotalRPS)
 	assert.Empty(t, topo2.Nodes)
 	assert.Equal(t, int32(4), promCalls.Load())
+
+	// Другой latencyMode ("total") не пересекается в кэше с "ttfb"
+	_, err = svc.GetTopology(context.Background(), "5m", "total")
+	require.NoError(t, err)
+	assert.Equal(t, int32(8), promCalls.Load())
 
 	// 2. GetMethods и GetSeries — промах, затем попадание в кэш
 	promCalls.Store(0)
@@ -338,7 +407,7 @@ func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
 	cache.mu.Unlock()
 
 	promCalls.Store(0)
-	topo3, err := svc.GetTopology(context.Background(), "5m")
+	topo3, err := svc.GetTopology(context.Background(), "5m", "")
 	require.NoError(t, err)
 	require.True(t, topo3.Available)
 	assert.Equal(t, 12.5, topo3.Summary.TotalRPS)
