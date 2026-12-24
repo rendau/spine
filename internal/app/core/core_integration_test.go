@@ -107,27 +107,21 @@ func TestCoreAndRouterEndToEnd(t *testing.T) {
 			]}}`))
 			return
 		}
-		if strings.Contains(q, "spine_upstream_ttfb_seconds_bucket") {
+		if strings.Contains(q, "spine_upstream_ttfb_seconds") {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.01"},"value":[1700000000,"9.5"]},
-				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.05"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http"},"histogram":[1700000000,{"count":"10","sum":"0.05","buckets":[[3,"-0.01","0.01","9.5"],[0,"0.01","0.05","0.5"]]}]}
 			]}}`))
 			return
 		}
-		if strings.Contains(q, "spine_upstream_duration_seconds_bucket") {
+		if strings.Contains(q, "spine_upstream_duration_seconds") {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.25"},"value":[1700000000,"9.5"]},
-				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"0.5"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"billing","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"checkout","target":"billing","protocol":"http"},"histogram":[1700000000,{"count":"10","sum":"1.5","buckets":[[3,"-0.25","0.25","9.5"],[0,"0.25","0.5","0.5"]]}]}
 			]}}`))
 			return
 		}
-		if strings.Contains(q, "spine_proxy_overhead_seconds_bucket") {
+		if strings.Contains(q, "spine_proxy_overhead_seconds") {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"le":"0.00021"},"value":[1700000000,"9.5"]},
-				{"metric":{"le":"0.0005"},"value":[1700000000,"10"]},
-				{"metric":{"le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{},"histogram":[1700000000,{"count":"10","sum":"0.001","buckets":[[3,"-0.00021","0.00021","9.5"],[0,"0.00021","0.0005","0.5"]]}]}
 			]}}`))
 			return
 		}

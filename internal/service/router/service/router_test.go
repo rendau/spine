@@ -1140,4 +1140,22 @@ func TestRouter_TTFBExcludesBodyDownloadAndUpload(t *testing.T) {
 	require.Equal(t, uint64(1), upTotalCount)
 	assert.Less(t, upTTFB, 0.08, "TTFB must exclude client request body upload duration")
 	assert.GreaterOrEqual(t, upTotal, 0.15, "total upstream duration includes full RoundTrip")
+
+	// Проверяем, что гистограммы экспонируются только в нативном формате (без классических _bucket)
+	for _, metricName := range []string{"spine_upstream_ttfb_seconds", "spine_upstream_duration_seconds", "spine_proxy_overhead_seconds"} {
+		found := false
+		for _, mf := range mfs {
+			if mf.GetName() != metricName {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				found = true
+				h := m.GetHistogram()
+				require.NotNil(t, h, metricName)
+				assert.Empty(t, h.GetBucket(), "%s must not emit classic buckets", metricName)
+				assert.Greater(t, h.GetSchema(), int32(0), "%s must expose native histogram schema", metricName)
+			}
+		}
+		assert.True(t, found, "expected native histogram metric %s", metricName)
+	}
 }

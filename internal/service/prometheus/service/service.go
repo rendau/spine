@@ -19,6 +19,7 @@ import (
 
 	"github.com/samber/lo"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/rendau/spine/internal/constant"
 	"github.com/rendau/spine/internal/errs"
@@ -29,13 +30,15 @@ import (
 const (
 	maxReturnedMethods = 300
 	topLeaderboardSize = 8
-	cacheTTL           = 5 * time.Second
+	promHTTPTimeout    = 30 * time.Second
+	promQueryTimeout   = "25s"
 )
 
 type Service struct {
 	baseURL    string
 	httpClient *http.Client
 	cache      CacheI
+	sf         singleflight.Group
 }
 
 func New(prometheusURL string, cache CacheI) *Service {
@@ -44,7 +47,7 @@ func New(prometheusURL string, cache CacheI) *Service {
 		baseURL: base,
 		cache:   cache,
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: promHTTPTimeout,
 			Transport: &http.Transport{
 				DialContext: (&net.Dialer{
 					Timeout:   2 * time.Second,
@@ -66,18 +69,46 @@ func (s *Service) IsConfigured() bool {
 func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (*promModel.Topology, error) {
 	win := normalizeWindow(window)
 	mode := normalizeLatencyMode(latencyMode)
-	out := &promModel.Topology{
-		Configured:  s.IsConfigured(),
-		Window:      win,
-		LatencyMode: mode,
-	}
 	if !s.IsConfigured() {
-		return out, nil
+		return &promModel.Topology{
+			Configured:  false,
+			Window:      win,
+			LatencyMode: mode,
+		}, nil
 	}
 
 	cacheKey := "spine:prom:topology:" + win + ":" + mode
 	if cached, ok := cacheGet[promModel.Topology](ctx, s.cache, cacheKey); ok {
 		return cached, nil
+	}
+
+	val, err := doSingleflight(ctx, &s.sf, cacheKey, func(sfCtx context.Context) (*promModel.Topology, error) {
+		if cached, ok := cacheGet[promModel.Topology](sfCtx, s.cache, cacheKey); ok {
+			return cached, nil
+		}
+		res := s.fetchTopology(sfCtx, win, mode)
+		if res.Available {
+			cacheSet(sfCtx, s.cache, cacheKey, res, cacheTTLForWindow(win))
+		}
+		return res, nil
+	})
+	if err != nil {
+		return &promModel.Topology{
+			Configured:   true,
+			Available:    false,
+			ErrorMessage: err.Error(),
+			Window:       win,
+			LatencyMode:  mode,
+		}, nil
+	}
+	return cloneTopology(val), nil
+}
+
+func (s *Service) fetchTopology(ctx context.Context, win, mode string) *promModel.Topology {
+	out := &promModel.Topology{
+		Configured:  true,
+		Window:      win,
+		LatencyMode: mode,
 	}
 
 	type edgeKey struct {
@@ -89,12 +120,12 @@ func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (
 		edge      promModel.Edge
 		rawRPS    float64
 		rawErrRPS float64
-		buckets   bucketAcc
+		hist      nativeHistAcc
 	}
 
 	var mu sync.Mutex
 	edgesMap := make(map[edgeKey]*edgeAcc)
-	var globalUpstreamBuckets bucketAcc
+	var globalUpstreamHist nativeHistAcc
 
 	getEdgeAcc := func(m map[string]string) *edgeAcc {
 		k := edgeKey{
@@ -138,45 +169,39 @@ func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (
 		return nil
 	})
 
-	// 2. Один скан бакетов гистограммы задержки апстрима (TTFB или Total) и для всех рёбер, и для глобального Summary
+	// 2. Один скан нативной гистограммы задержки апстрима (TTFB или Total) и для рёбер, и для глобального Summary
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (caller, target, protocol, le) (rate(%s[%s]))`, upstreamBucketMetric(mode), win)
+		expr := fmt.Sprintf(`sum by (caller, target, protocol) (rate(%s[%s]))`, upstreamHistogramMetric(mode), win)
 		samples, err := s.instantQuery(gCtx, expr)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		for _, sm := range samples {
-			le, okLE := parseBucketLE(sm.Metric["le"])
-			if !okLE {
+			h, ok := localModel.ParsePromHistogramPair(sm.Histogram)
+			if !ok || len(h.Buckets) == 0 {
 				continue
 			}
-			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v >= 0 {
-				getEdgeAcc(sm.Metric).buckets.add(le, v)
-				globalUpstreamBuckets.add(le, v)
-			}
+			getEdgeAcc(sm.Metric).hist.addBuckets(h.Buckets)
+			globalUpstreamHist.addBuckets(h.Buckets)
 		}
 		mu.Unlock()
 		return nil
 	})
 
-	// 3. Один скан бакетов spine_proxy_overhead_seconds_bucket для p50/p95/p99
+	// 3. Один скан нативной гистограммы spine_proxy_overhead_seconds для p50/p95/p99
 	g.Go(func() error {
-		samples, err := s.instantQuery(gCtx, fmt.Sprintf(`sum by (le) (rate(spine_proxy_overhead_seconds_bucket[%s]))`, win))
+		samples, err := s.instantQuery(gCtx, fmt.Sprintf(`sum(rate(spine_proxy_overhead_seconds[%s]))`, win))
 		if err != nil {
 			return err
 		}
-		var ovBuckets bucketAcc
+		var ovHist nativeHistAcc
 		for _, sm := range samples {
-			le, okLE := parseBucketLE(sm.Metric["le"])
-			if !okLE {
-				continue
-			}
-			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v >= 0 {
-				ovBuckets.add(le, v)
+			if h, ok := localModel.ParsePromHistogramPair(sm.Histogram); ok && len(h.Buckets) > 0 {
+				ovHist.addBuckets(h.Buckets)
 			}
 		}
-		p50, p95, p99 := quantilesMs(ovBuckets)
+		p50, p95, p99 := quantilesMs(ovHist)
 		mu.Lock()
 		out.Summary.P50OverheadMs = p50
 		out.Summary.P95OverheadMs = p95
@@ -204,11 +229,11 @@ func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (
 	if err := g.Wait(); err != nil {
 		out.Available = false
 		out.ErrorMessage = err.Error()
-		return out, nil
+		return out
 	}
 
 	out.Available = true
-	out.Summary.P50UpstreamMs, out.Summary.P95UpstreamMs, out.Summary.P99UpstreamMs = quantilesMs(globalUpstreamBuckets)
+	out.Summary.P50UpstreamMs, out.Summary.P95UpstreamMs, out.Summary.P99UpstreamMs = quantilesMs(globalUpstreamHist)
 
 	edges := make([]promModel.Edge, 0, len(edgesMap))
 	var totalRPS, totalErrRPS float64
@@ -222,7 +247,7 @@ func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (
 		if e.RPS > 0 {
 			e.ErrorRate = round4(min(e.ErrorRPS/e.RPS, 1))
 		}
-		e.P50UpstreamMs, e.P95UpstreamMs, e.P99UpstreamMs = quantilesMs(acc.buckets)
+		e.P50UpstreamMs, e.P95UpstreamMs, e.P99UpstreamMs = quantilesMs(acc.hist)
 		totalRPS += e.RPS
 		totalErrRPS += e.ErrorRPS
 		edges = append(edges, e)
@@ -244,26 +269,52 @@ func (s *Service) GetTopology(ctx context.Context, window, latencyMode string) (
 	if totalRPS > 0 {
 		out.Summary.ErrorRate = round4(min(totalErrRPS/totalRPS, 1))
 	}
-
-	cacheSet(ctx, s.cache, cacheKey, out)
-	return out, nil
+	return out
 }
 
 func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter) (*promModel.MethodsOverview, error) {
 	win := normalizeWindow(filter.Window)
 	mode := normalizeLatencyMode(filter.LatencyMode)
-	out := &promModel.MethodsOverview{
-		Configured:  s.IsConfigured(),
-		Window:      win,
-		LatencyMode: mode,
-	}
 	if !s.IsConfigured() {
-		return out, nil
+		return &promModel.MethodsOverview{
+			Configured:  false,
+			Window:      win,
+			LatencyMode: mode,
+		}, nil
 	}
 
 	cacheKey := methodsCacheKey(win, mode, filter)
 	if cached, ok := cacheGet[promModel.MethodsOverview](ctx, s.cache, cacheKey); ok {
 		return cached, nil
+	}
+
+	val, err := doSingleflight(ctx, &s.sf, cacheKey, func(sfCtx context.Context) (*promModel.MethodsOverview, error) {
+		if cached, ok := cacheGet[promModel.MethodsOverview](sfCtx, s.cache, cacheKey); ok {
+			return cached, nil
+		}
+		res := s.fetchMethods(sfCtx, win, mode, filter)
+		if res.Available {
+			cacheSet(sfCtx, s.cache, cacheKey, res, cacheTTLForWindow(win))
+		}
+		return res, nil
+	})
+	if err != nil {
+		return &promModel.MethodsOverview{
+			Configured:   true,
+			Available:    false,
+			ErrorMessage: err.Error(),
+			Window:       win,
+			LatencyMode:  mode,
+		}, nil
+	}
+	return cloneMethodsOverview(val), nil
+}
+
+func (s *Service) fetchMethods(ctx context.Context, win, mode string, filter promModel.MethodsFilter) *promModel.MethodsOverview {
+	out := &promModel.MethodsOverview{
+		Configured:  true,
+		Window:      win,
+		LatencyMode: mode,
 	}
 
 	baseFilter := buildLabelFilter(filter.Caller, filter.Target, filter.Protocol, "")
@@ -285,7 +336,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		rawRPS    float64
 		rawErrRPS float64
 		codes     []rawCode
-		buckets   bucketAcc
+		hist      nativeHistAcc
 	}
 
 	var mu sync.Mutex
@@ -316,7 +367,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 
 	// 1. RPS, ошибки и коды ответов по методам за один проход
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (caller, target, protocol, method, status, code) (rate(spine_request_total{%s}[%s]))`, baseFilter, win)
+		expr := fmt.Sprintf(`sum by (caller, target, protocol, method, status, code) (rate(%s[%s]))`, metricSelector("spine_request_total", baseFilter), win)
 		samples, err := s.instantQuery(gCtx, expr)
 		if err != nil {
 			return err
@@ -341,21 +392,17 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		return nil
 	})
 
-	// 2. Один скан бакетов для расчёта перцентилей задержек по методам (p50, p95, p99) в Go
+	// 2. Один скан нативной гистограммы для расчёта перцентилей задержек по методам (p50, p95, p99) в Go
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (caller, target, protocol, method, le) (rate(%s{%s}[%s]))`, upstreamBucketMetric(mode), histFilter, win)
+		expr := fmt.Sprintf(`sum by (caller, target, protocol, method) (rate(%s[%s]))`, metricSelector(upstreamHistogramMetric(mode), histFilter), win)
 		samples, err := s.instantQuery(gCtx, expr)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		for _, sm := range samples {
-			le, okLE := parseBucketLE(sm.Metric["le"])
-			if !okLE {
-				continue
-			}
-			if _, v, ok := localModel.ParsePromSamplePair(sm.Value); ok && v >= 0 {
-				getAcc(sm.Metric).buckets.add(le, v)
+			if h, ok := localModel.ParsePromHistogramPair(sm.Histogram); ok && len(h.Buckets) > 0 {
+				getAcc(sm.Metric).hist.addBuckets(h.Buckets)
 			}
 		}
 		mu.Unlock()
@@ -365,7 +412,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 	if err := g.Wait(); err != nil {
 		out.Available = false
 		out.ErrorMessage = err.Error()
-		return out, nil
+		return out
 	}
 
 	out.Available = true
@@ -379,7 +426,7 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		if acc.rawRPS > 0 {
 			acc.stat.ErrorRate = round4(min(acc.rawErrRPS/acc.rawRPS, 1))
 		}
-		acc.stat.P50UpstreamMs, acc.stat.P95UpstreamMs, acc.stat.P99UpstreamMs = quantilesMs(acc.buckets)
+		acc.stat.P50UpstreamMs, acc.stat.P95UpstreamMs, acc.stat.P99UpstreamMs = quantilesMs(acc.hist)
 
 		slices.SortFunc(acc.codes, func(a, b rawCode) int {
 			if c := cmp.Compare(b.rps, a.rps); c != 0 {
@@ -457,15 +504,12 @@ func (s *Service) GetMethods(ctx context.Context, filter promModel.MethodsFilter
 		return cmp.Compare(b.RPS, a.RPS)
 	})
 	out.TopErrors = takeFirst(byErr, topLeaderboardSize)
-
-	cacheSet(ctx, s.cache, cacheKey, out)
-	return out, nil
+	return out
 }
 
 func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) (*promModel.Series, error) {
-	out := &promModel.Series{}
 	if !s.IsConfigured() {
-		return out, nil
+		return &promModel.Series{}, nil
 	}
 
 	win := normalizeWindow(filter.Window)
@@ -475,7 +519,26 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 		return cached, nil
 	}
 
-	winDur, stepSec, rateWin := windowRangeParams(filter.Window)
+	val, err := doSingleflight(ctx, &s.sf, cacheKey, func(sfCtx context.Context) (*promModel.Series, error) {
+		if cached, ok := cacheGet[promModel.Series](sfCtx, s.cache, cacheKey); ok {
+			return cached, nil
+		}
+		res := s.fetchSeries(sfCtx, win, mode, filter)
+		if res.Available {
+			cacheSet(sfCtx, s.cache, cacheKey, res, cacheTTLForWindow(win))
+		}
+		return res, nil
+	})
+	if err != nil {
+		return &promModel.Series{Available: false}, nil
+	}
+	return cloneSeries(val), nil
+}
+
+func (s *Service) fetchSeries(ctx context.Context, win, mode string, filter promModel.SeriesFilter) *promModel.Series {
+	out := &promModel.Series{}
+
+	winDur, stepSec, rateWin := windowRangeParams(win)
 	now := time.Now()
 	start := now.Add(-winDur).Unix()
 	end := now.Unix()
@@ -511,7 +574,8 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 
 	// 1. Ok и Error RPS за один query_range
 	g.Go(func() error {
-		samples, err := s.rangeQuery(gCtx, fmt.Sprintf(`sum by (status) (rate(spine_request_total{%s}[%s]))`, lblFilter, rateWin), start, end, stepSec)
+		expr := fmt.Sprintf(`sum by (status) (rate(%s[%s]))`, metricSelector("spine_request_total", lblFilter), rateWin)
+		samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
 		if err != nil {
 			return err
 		}
@@ -533,64 +597,60 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 		return nil
 	})
 
-	// 2. Один query_range бакетов гистограммы задержки апстрима (TTFB или Total) для p50/p95/p99
+	// 2. Один query_range нативной гистограммы задержки апстрима (TTFB или Total) для p50/p95/p99
 	g.Go(func() error {
-		expr := fmt.Sprintf(`sum by (le) (rate(%s{%s}[%s]))`, upstreamBucketMetric(mode), lblFilter, rateWin)
+		expr := fmt.Sprintf(`sum(rate(%s[%s]))`, metricSelector(upstreamHistogramMetric(mode), lblFilter), rateWin)
 		samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
 		if err != nil {
 			return err
 		}
-		tsBuckets := make(map[int64]bucketAcc)
+		tsHists := make(map[int64]nativeHistAcc)
 		for _, sm := range samples {
-			le, okLE := parseBucketLE(sm.Metric["le"])
-			if !okLE {
-				continue
-			}
-			for _, pair := range sm.Values {
-				if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
-					acc := tsBuckets[ts]
-					acc.add(le, v)
-					tsBuckets[ts] = acc
+			for _, pair := range sm.Histograms {
+				h, ok := localModel.ParsePromHistogramPair(pair)
+				if !ok {
+					continue
 				}
+				acc := tsHists[h.TsUnix]
+				acc.addBuckets(h.Buckets)
+				tsHists[h.TsUnix] = acc
 			}
 		}
 		mu.Lock()
-		for ts, bAcc := range tsBuckets {
+		for ts, hAcc := range tsHists {
 			pt := getLatPt(ts)
-			pt.P50UpstreamMs, pt.P95UpstreamMs, pt.P99UpstreamMs = quantilesMs(bAcc)
+			pt.P50UpstreamMs, pt.P95UpstreamMs, pt.P99UpstreamMs = quantilesMs(hAcc)
 		}
 		mu.Unlock()
 		return nil
 	})
 
-	// 3. Один query_range бакетов spine_proxy_overhead_seconds_bucket для p95
+	// 3. Один query_range нативной гистограммы spine_proxy_overhead_seconds для p95
 	g.Go(func() error {
 		ovFilter := ""
 		if p, ok := quotePromLabelVal(filter.Protocol); ok {
 			ovFilter = "protocol=" + p
 		}
-		expr := fmt.Sprintf(`sum by (le) (rate(spine_proxy_overhead_seconds_bucket{%s}[%s]))`, ovFilter, rateWin)
+		expr := fmt.Sprintf(`sum(rate(%s[%s]))`, metricSelector("spine_proxy_overhead_seconds", ovFilter), rateWin)
 		samples, err := s.rangeQuery(gCtx, expr, start, end, stepSec)
 		if err != nil {
 			return err
 		}
-		tsBuckets := make(map[int64]bucketAcc)
+		tsHists := make(map[int64]nativeHistAcc)
 		for _, sm := range samples {
-			le, okLE := parseBucketLE(sm.Metric["le"])
-			if !okLE {
-				continue
-			}
-			for _, pair := range sm.Values {
-				if ts, v, ok := localModel.ParsePromSamplePair(pair); ok {
-					acc := tsBuckets[ts]
-					acc.add(le, v)
-					tsBuckets[ts] = acc
+			for _, pair := range sm.Histograms {
+				h, ok := localModel.ParsePromHistogramPair(pair)
+				if !ok {
+					continue
 				}
+				acc := tsHists[h.TsUnix]
+				acc.addBuckets(h.Buckets)
+				tsHists[h.TsUnix] = acc
 			}
 		}
 		mu.Lock()
-		for ts, bAcc := range tsBuckets {
-			getLatPt(ts).P95OverheadMs = quantileMs(bAcc, 0.95)
+		for ts, hAcc := range tsHists {
+			getLatPt(ts).P95OverheadMs = quantileMs(hAcc, 0.95)
 		}
 		mu.Unlock()
 		return nil
@@ -598,7 +658,7 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 
 	if err := g.Wait(); err != nil {
 		out.Available = false
-		return out, nil
+		return out
 	}
 
 	out.Available = true
@@ -619,14 +679,13 @@ func (s *Service) GetSeries(ctx context.Context, filter promModel.SeriesFilter) 
 	slices.SortFunc(out.LatencyPoints, func(a, b promModel.LatencyPoint) int {
 		return cmp.Compare(a.TsUnix, b.TsUnix)
 	})
-
-	cacheSet(ctx, s.cache, cacheKey, out)
-	return out, nil
+	return out
 }
 
 func (s *Service) instantQuery(ctx context.Context, expr string) ([]localModel.QuerySampleRep, error) {
 	vals := url.Values{}
 	vals.Set("query", expr)
+	vals.Set("timeout", promQueryTimeout)
 	var rep localModel.QueryRep
 	if _, err := s.sendRequest(ctx, http.MethodGet, "/api/v1/query?"+vals.Encode(), &rep); err != nil {
 		return nil, err
@@ -643,6 +702,7 @@ func (s *Service) rangeQuery(ctx context.Context, expr string, start, end, stepS
 	vals.Set("start", strconv.FormatInt(start, 10))
 	vals.Set("end", strconv.FormatInt(end, 10))
 	vals.Set("step", strconv.FormatInt(stepSec, 10))
+	vals.Set("timeout", promQueryTimeout)
 	var rep localModel.QueryRep
 	if _, err := s.sendRequest(ctx, http.MethodGet, "/api/v1/query_range?"+vals.Encode(), &rep); err != nil {
 		return nil, err
@@ -692,12 +752,44 @@ func (s *Service) sendRequest(
 	return rawBody, nil
 }
 
+func doSingleflight[T any](ctx context.Context, sf *singleflight.Group, key string, fn func(context.Context) (T, error)) (T, error) {
+	ch := sf.DoChan(key, func() (any, error) {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), promHTTPTimeout)
+		defer cancel()
+		return fn(sfCtx)
+	})
+	select {
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			var zero T
+			return zero, res.Err
+		}
+		return res.Val.(T), nil
+	}
+}
+
 func normalizeWindow(w string) string {
 	switch strings.TrimSpace(w) {
 	case "5m", "15m", "1h", "24h":
 		return strings.TrimSpace(w)
 	default:
 		return "1h"
+	}
+}
+
+func cacheTTLForWindow(win string) time.Duration {
+	switch normalizeWindow(win) {
+	case "5m":
+		return 10 * time.Second
+	case "15m":
+		return 15 * time.Second
+	case "24h":
+		return 2 * time.Minute
+	default:
+		return 30 * time.Second
 	}
 }
 
@@ -708,11 +800,18 @@ func normalizeLatencyMode(m string) string {
 	return constant.LatencyModeTTFB
 }
 
-func upstreamBucketMetric(latencyMode string) string {
+func upstreamHistogramMetric(latencyMode string) string {
 	if latencyMode == constant.LatencyModeTotal {
-		return "spine_upstream_duration_seconds_bucket"
+		return "spine_upstream_duration_seconds"
 	}
-	return "spine_upstream_ttfb_seconds_bucket"
+	return "spine_upstream_ttfb_seconds"
+}
+
+func metricSelector(metric, filter string) string {
+	if filter == "" {
+		return metric
+	}
+	return metric + "{" + filter + "}"
 }
 
 func windowRangeParams(w string) (dur time.Duration, stepSec int64, rateWin string) {
@@ -724,7 +823,7 @@ func windowRangeParams(w string) (dur time.Duration, stepSec int64, rateWin stri
 	case "24h":
 		return 24 * time.Hour, 900, "15m"
 	default:
-		return 5 * time.Minute, 10, "1m"
+		return 5 * time.Minute, 15, "2m"
 	}
 }
 
@@ -784,6 +883,38 @@ func round6(v float64) float64 {
 	return math.Round(v*1e6) / 1e6
 }
 
+func cloneTopology(src *promModel.Topology) *promModel.Topology {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Edges = slices.Clone(src.Edges)
+	cp.Nodes = slices.Clone(src.Nodes)
+	return &cp
+}
+
+func cloneMethodsOverview(src *promModel.MethodsOverview) *promModel.MethodsOverview {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Methods = slices.Clone(src.Methods)
+	cp.TopRPS = slices.Clone(src.TopRPS)
+	cp.TopSlow = slices.Clone(src.TopSlow)
+	cp.TopErrors = slices.Clone(src.TopErrors)
+	return &cp
+}
+
+func cloneSeries(src *promModel.Series) *promModel.Series {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.RPSPoints = slices.Clone(src.RPSPoints)
+	cp.LatencyPoints = slices.Clone(src.LatencyPoints)
+	return &cp
+}
+
 func cacheGet[T any](ctx context.Context, c CacheI, key string) (*T, bool) {
 	if c == nil {
 		return nil, false
@@ -804,7 +935,7 @@ func cacheGet[T any](ctx context.Context, c CacheI, key string) (*T, bool) {
 	return &val, true
 }
 
-func cacheSet(ctx context.Context, c CacheI, key string, val any) {
+func cacheSet(ctx context.Context, c CacheI, key string, val any, ttl time.Duration) {
 	if c == nil {
 		return
 	}
@@ -813,7 +944,7 @@ func cacheSet(ctx context.Context, c CacheI, key string, val any) {
 		slog.Warn("prometheus cache marshal failed", "key", key, "error", err)
 		return
 	}
-	if err := c.Set(ctx, key, raw, cacheTTL); err != nil {
+	if err := c.Set(ctx, key, raw, ttl); err != nil {
 		slog.Warn("prometheus cache set failed", "key", key, "error", err)
 	}
 }

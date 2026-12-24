@@ -21,27 +21,27 @@ func newRouterMetrics(reg prometheus.Registerer) *routerMetrics {
 		}, []string{"protocol", "caller", "target", "method", "status", "code"}),
 
 		upstreamTTFB: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name: "spine_upstream_ttfb_seconds",
-			Help: "Pure upstream service time-to-first-byte (TTFB) in seconds.",
-			Buckets: []float64{
-				0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
-			},
+			Name:                           "spine_upstream_ttfb_seconds",
+			Help:                           "Pure upstream service time-to-first-byte (TTFB) in seconds.",
+			NativeHistogramBucketFactor:    1.1,
+			NativeHistogramMaxBucketNumber: 160,
+			NativeHistogramZeroThreshold:   0.0001,
 		}, []string{"protocol", "caller", "target", "method"}),
 
 		upstreamDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name: "spine_upstream_duration_seconds",
-			Help: "Pure upstream service response duration in seconds.",
-			Buckets: []float64{
-				0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
-			},
+			Name:                           "spine_upstream_duration_seconds",
+			Help:                           "Pure upstream service response duration in seconds.",
+			NativeHistogramBucketFactor:    1.1,
+			NativeHistogramMaxBucketNumber: 160,
+			NativeHistogramZeroThreshold:   0.0001,
 		}, []string{"protocol", "caller", "target", "method"}),
 
 		proxyOverhead: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name: "spine_proxy_overhead_seconds",
-			Help: "Spine sync router own processing overhead in seconds (total - upstream).",
-			Buckets: []float64{
-				0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05,
-			},
+			Name:                           "spine_proxy_overhead_seconds",
+			Help:                           "Spine sync router own processing overhead in seconds (total - upstream).",
+			NativeHistogramBucketFactor:    1.1,
+			NativeHistogramMaxBucketNumber: 160,
+			NativeHistogramZeroThreshold:   0.00001,
 		}, []string{"protocol"}),
 
 		activeRequests: prometheus.NewGaugeVec(prometheus.GaugeOpts{

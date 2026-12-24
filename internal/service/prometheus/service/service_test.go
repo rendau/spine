@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +19,7 @@ import (
 	promSvc "github.com/rendau/spine/internal/service/prometheus/service"
 )
 
-func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
+func TestGetTopologyMethodsAndSeriesNativeHistograms(t *testing.T) {
 	var mu sync.Mutex
 	var seenQueries []string
 
@@ -37,21 +38,32 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 					{"metric":{"status":"ok"},"values":[[1700000000,"2.5"],[1700000060,"3.1"]]},
 					{"metric":{"status":"error"},"values":[[1700000000,"0.5"],[1700000060,"0"]]}
 				]}}`))
-			case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket"):
+			case strings.Contains(q, "spine_upstream_ttfb_seconds"):
+				// Один экспоненциальный бакет (0.01, 0.1] с 10 запросами:
+				// p50 = 0.01 * 10^0.5 ≈ 31.623ms, p95 = 0.01 * 10^0.95 ≈ 89.125ms
 				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
-					{"metric":{"le":"0.1"},"values":[[1700000000,"10.0"],[1700000060,"0"]]},
-					{"metric":{"le":"+Inf"},"values":[[1700000000,"10.0"],[1700000060,"0"]]}
+					{"metric":{},"histograms":[
+						[1700000000,{"count":"10","sum":"0.5","buckets":[[0,"0.01","0.1","10"]]}],
+						[1700000060,{"count":"0","sum":"0"}]
+					]}
 				]}}`))
-			case strings.Contains(q, "spine_upstream_duration_seconds_bucket"):
+			case strings.Contains(q, "spine_upstream_duration_seconds"):
+				// (0.01, 0.1]: 2, (0.1, 0.4]: 8 (total=10):
+				// p50 (rank=5, frac=3/8 в (0.1, 0.4]) = 0.1 * 4^(3/8) ≈ 168.179ms
+				// p95 (rank=9.5, frac=7.5/8 в (0.1, 0.4]) = 0.1 * 4^(15/16) ≈ 366.802ms
 				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
-					{"metric":{"le":"0.1"},"values":[[1700000000,"2.0"],[1700000060,"0"]]},
-					{"metric":{"le":"0.5"},"values":[[1700000000,"10.0"],[1700000060,"0"]]},
-					{"metric":{"le":"+Inf"},"values":[[1700000000,"10.0"],[1700000060,"0"]]}
+					{"metric":{},"histograms":[
+						[1700000000,{"count":"10","sum":"2.0","buckets":[[0,"0.01","0.1","2"],[0,"0.1","0.4","8"]]}],
+						[1700000060,{"count":"0","sum":"0"}]
+					]}
 				]}}`))
-			case strings.Contains(q, "spine_proxy_overhead_seconds_bucket"):
+			case strings.Contains(q, "spine_proxy_overhead_seconds"):
+				// zero-bucket [-0.0005, 0.0005] с 10 запросами: линейно на [0, 0.0005] -> p95 = 0.475ms
 				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
-					{"metric":{"le":"0.00025"},"values":[[1700000000,"9.5"],[1700000060,"0"]]},
-					{"metric":{"le":"+Inf"},"values":[[1700000000,"10.0"],[1700000060,"0"]]}
+					{"metric":{},"histograms":[
+						[1700000000,{"count":"10","sum":"0.002","buckets":[[3,"-0.0005","0.0005","10"]]}],
+						[1700000060,{"count":"0","sum":"0"}]
+					]}
 				]}}`))
 			default:
 				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
@@ -72,47 +84,31 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 				{"metric":{"caller":"order","target":"billing","protocol":"grpc","status":"error"},"value":[1700000000,"2.0"]},
 				{"metric":{"caller":"checkout","target":"order","protocol":"http","status":"ok"},"value":[1700000000,"25.0"]}
 			]}}`))
-		case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket") && strings.Contains(q, "method"):
+		case strings.Contains(q, "spine_upstream_ttfb_seconds") && strings.Contains(q, "method"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"0.01"},"value":[1700000000,"0"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"0.1"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"+Inf"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"0.01"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"0.1"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds"},"histogram":[1700000000,{"count":"10","sum":"0.5","buckets":[[0,"0.01","0.1","10"]]}]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id"},"histogram":[1700000000,{"count":"10","sum":"0.05","buckets":[[3,"-0.01","0.01","10"]]}]}
 			]}}`))
-		case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket"):
+		case strings.Contains(q, "spine_upstream_ttfb_seconds"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"0.01"},"value":[1700000000,"0"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"0.1"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"+Inf"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"0.01"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"0.1"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc"},"histogram":[1700000000,{"count":"10","sum":"0.5","buckets":[[0,"0.01","0.1","10"]]}]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http"},"histogram":[1700000000,{"count":"10","sum":"0.05","buckets":[[3,"-0.01","0.01","10"]]}]}
 			]}}`))
-		case strings.Contains(q, "spine_upstream_duration_seconds_bucket") && strings.Contains(q, "method"):
-			// HoldFunds: 10 запросов в бакете (0.1, 0.5] -> p50 = 0.300s (300ms), p95 = 0.480s (480ms)
-			// POST /order/:id: 10 запросов в бакете (0, 0.1] -> p50 = 0.050s (50ms), p95 = 0.095s (95ms)
+		case strings.Contains(q, "spine_upstream_duration_seconds") && strings.Contains(q, "method"):
+			// HoldFunds: (0.1, 0.4] с 10 запросами -> p50 = 0.1 * 4^0.5 = 200ms, p95 = 0.1 * 4^0.95 ≈ 373.213ms
+			// POST /order/:id: [0, 0.1] (zero bucket) с 10 запросами -> p50 = 50ms, p95 = 95ms
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"0.1"},"value":[1700000000,"0"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"0.5"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds","le":"+Inf"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"0.1"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id","le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc","method":"/billing_v1.BillingService/HoldFunds"},"histogram":[1700000000,{"count":"10","sum":"2.5","buckets":[[0,"0.1","0.4","10"]]}]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http","method":"POST /order/:id"},"histogram":[1700000000,{"count":"10","sum":"0.5","buckets":[[3,"-0.1","0.1","10"]]}]}
 			]}}`))
-		case strings.Contains(q, "spine_upstream_duration_seconds_bucket"):
+		case strings.Contains(q, "spine_upstream_duration_seconds"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"0.1"},"value":[1700000000,"0"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"0.5"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"order","target":"billing","protocol":"grpc","le":"+Inf"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"0.1"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"0.5"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"checkout","target":"order","protocol":"http","le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"order","target":"billing","protocol":"grpc"},"histogram":[1700000000,{"count":"10","sum":"2.5","buckets":[[0,"0.1","0.4","10"]]}]},
+				{"metric":{"caller":"checkout","target":"order","protocol":"http"},"histogram":[1700000000,{"count":"10","sum":"0.5","buckets":[[3,"-0.1","0.1","10"]]}]}
 			]}}`))
-		case strings.Contains(q, "spine_proxy_overhead_seconds_bucket"):
+		case strings.Contains(q, "spine_proxy_overhead_seconds"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"le":"0.0005"},"value":[1700000000,"10"]},
-				{"metric":{"le":"+Inf"},"value":[1700000000,"10"]}
+				{"metric":{},"histogram":[1700000000,{"count":"10","sum":"0.002","buckets":[[3,"-0.0005","0.0005","10"]]}]}
 			]}}`))
 		case strings.Contains(q, "spine_active_requests"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
@@ -126,22 +122,26 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 
 	svc := promSvc.New(mock.URL, nil)
 
-	// 1a. GetTopology по умолчанию ("" -> "ttfb"): опрашивает spine_upstream_ttfb_seconds_bucket
+	// 1a. GetTopology по умолчанию ("" -> "ttfb"): опрашивает нативную гистограмму spine_upstream_ttfb_seconds (без _bucket и histogram_quantile)
 	topoTTFB, err := svc.GetTopology(context.Background(), "5m", "")
 	require.NoError(t, err)
 	require.True(t, topoTTFB.Available)
 	assert.Equal(t, "ttfb", topoTTFB.LatencyMode)
+	// Summary = [0, 0.01]:10 + (0.01, 0.1]:10 => p50 = 10ms, p95 (rank=19, frac=0.9 в (0.01, 0.1]) = 0.01*10^0.9 = 79.433ms
 	assert.Equal(t, 10.0, topoTTFB.Summary.P50UpstreamMs)
-	assert.Equal(t, 91.0, topoTTFB.Summary.P95UpstreamMs)
+	assert.InDelta(t, 79.433, topoTTFB.Summary.P95UpstreamMs, 0.001)
 
 	mu.Lock()
 	assert.Len(t, seenQueries, 4)
-	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds_bucket")
-	assert.NotContains(t, strings.Join(seenQueries, "\n"), "spine_upstream_duration_seconds_bucket")
+	joined := strings.Join(seenQueries, "\n")
+	assert.Contains(t, joined, "spine_upstream_ttfb_seconds")
+	assert.NotContains(t, joined, "_bucket")
+	assert.NotContains(t, joined, "histogram_quantile")
+	assert.NotContains(t, joined, "spine_upstream_duration_seconds")
 	seenQueries = nil
 	mu.Unlock()
 
-	// 1b. GetTopology в режиме "total": ровно 4 запроса (ни одного histogram_quantile в PromQL)
+	// 1b. GetTopology в режиме "total"
 	topo, err := svc.GetTopology(context.Background(), "5m", "total")
 	require.NoError(t, err)
 	require.True(t, topo.Available)
@@ -150,9 +150,9 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	assert.Equal(t, 37.0, topo.Summary.TotalRPS)
 	assert.Equal(t, 2.0, topo.Summary.ErrorRPS)
 	assert.Equal(t, 7.0, topo.Summary.ActiveRequests)
-	// Суммарные бакеты по 2 рёбрам: le=0.1 -> 10, le=0.5 -> 20, +Inf -> 20 => p50 = 100ms, p95 = 460ms
+	// Summary: [0, 0.1]:10 + (0.1, 0.4]:10 => p50 = 100ms, p95 (rank=19, frac=0.9 в (0.1, 0.4]) = 0.1*4^0.9 ≈ 348.220ms
 	assert.Equal(t, 100.0, topo.Summary.P50UpstreamMs)
-	assert.Equal(t, 460.0, topo.Summary.P95UpstreamMs)
+	assert.InDelta(t, 348.22, topo.Summary.P95UpstreamMs, 0.001)
 	assert.Equal(t, 0.25, topo.Summary.P50OverheadMs)
 	assert.Equal(t, 0.475, topo.Summary.P95OverheadMs)
 
@@ -160,6 +160,7 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	assert.Len(t, seenQueries, 4)
 	for _, q := range seenQueries {
 		assert.NotContains(t, q, "histogram_quantile")
+		assert.NotContains(t, q, "_bucket")
 	}
 	seenQueries = nil
 	mu.Unlock()
@@ -169,11 +170,12 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ttfb", resTTFB.LatencyMode)
 	require.Len(t, resTTFB.TopSlow, 2)
-	assert.Equal(t, 95.5, resTTFB.TopSlow[0].P95UpstreamMs)
+	assert.InDelta(t, 89.125, resTTFB.TopSlow[0].P95UpstreamMs, 0.001)
 
 	mu.Lock()
 	assert.Len(t, seenQueries, 2)
-	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds_bucket")
+	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds")
+	assert.NotContains(t, strings.Join(seenQueries, "\n"), "_bucket")
 	seenQueries = nil
 	mu.Unlock()
 
@@ -189,13 +191,13 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	assert.Equal(t, 50.0, res.TopRPS[0].P50UpstreamMs)
 	assert.Equal(t, 95.0, res.TopRPS[0].P95UpstreamMs)
 
-	// TopSlow: HoldFunds (480 ms) первым
+	// TopSlow: HoldFunds (p50=200ms, p95≈373.213ms) первым
 	require.Len(t, res.TopSlow, 2)
 	assert.Equal(t, "/billing_v1.BillingService/HoldFunds", res.TopSlow[0].Method)
-	assert.Equal(t, 300.0, res.TopSlow[0].P50UpstreamMs)
-	assert.Equal(t, 480.0, res.TopSlow[0].P95UpstreamMs)
+	assert.Equal(t, 200.0, res.TopSlow[0].P50UpstreamMs)
+	assert.InDelta(t, 373.213, res.TopSlow[0].P95UpstreamMs, 0.001)
 
-	// TopErrors: только HoldFunds (error_rps = 2.0, error_rate = 2/12 = 0.1667)
+	// TopErrors: только HoldFunds
 	require.Len(t, res.TopErrors, 1)
 	assert.Equal(t, "/billing_v1.BillingService/HoldFunds", res.TopErrors[0].Method)
 	assert.Equal(t, 2.0, res.TopErrors[0].ErrorRPS)
@@ -213,11 +215,12 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	serTTFB, err := svc.GetSeries(context.Background(), promModel.SeriesFilter{Window: "15m"})
 	require.NoError(t, err)
 	require.Len(t, serTTFB.LatencyPoints, 2)
-	assert.Equal(t, 95.0, serTTFB.LatencyPoints[0].P95UpstreamMs)
+	assert.InDelta(t, 89.125, serTTFB.LatencyPoints[0].P95UpstreamMs, 0.001)
 
 	mu.Lock()
 	assert.Len(t, seenQueries, 3)
-	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds_bucket")
+	assert.Contains(t, strings.Join(seenQueries, "\n"), "spine_upstream_ttfb_seconds")
+	assert.NotContains(t, strings.Join(seenQueries, "\n"), "_bucket")
 	seenQueries = nil
 	mu.Unlock()
 
@@ -235,10 +238,9 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	assert.Equal(t, 2.5, ser.RPSPoints[0].OkRPS)
 	assert.Equal(t, 0.5, ser.RPSPoints[0].ErrRPS)
 	require.Len(t, ser.LatencyPoints, 2)
-	// le=0.1 -> 2, le=0.5 -> 10, +Inf -> 10: p50 (rank=5) = 0.1 + 0.4*(3/8) = 0.25s = 250ms; p95 (rank=9.5) = 0.1 + 0.4*(7.5/8) = 0.475s = 475ms
-	assert.Equal(t, 250.0, ser.LatencyPoints[0].P50UpstreamMs)
-	assert.Equal(t, 475.0, ser.LatencyPoints[0].P95UpstreamMs)
-	assert.Equal(t, 0.25, ser.LatencyPoints[0].P95OverheadMs)
+	assert.InDelta(t, 168.179, ser.LatencyPoints[0].P50UpstreamMs, 0.001)
+	assert.InDelta(t, 366.802, ser.LatencyPoints[0].P95UpstreamMs, 0.001)
+	assert.Equal(t, 0.475, ser.LatencyPoints[0].P95OverheadMs)
 	assert.Equal(t, 0.0, ser.LatencyPoints[1].P95UpstreamMs)
 
 	mu.Lock()
@@ -246,31 +248,29 @@ func TestGetTopologyMethodsAndSeriesBuckets(t *testing.T) {
 	assert.Contains(t, strings.Join(seenQueries, "\n"), `method="POST /order/:id"`)
 	for _, q := range seenQueries {
 		assert.NotContains(t, q, "histogram_quantile")
+		assert.NotContains(t, q, "_bucket")
 	}
 	mu.Unlock()
 }
 
-func TestHistogramQuantileEdgeCases(t *testing.T) {
+func TestNativeHistogramMergeDifferentSchemas(t *testing.T) {
+	// Две серии с разным разрешением:
+	// edge1: один широкий бакет (0.1, 0.4] с 10 наблюдениями (schema N)
+	// edge2: два узких бакета (0.1, 0.2]:5 и (0.2, 0.4]:5 (schema N+1)
+	// При экспоненциальной плотности оба бакета эквивалентны, и суммарный p50 обязан быть ровно 200ms!
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("query")
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(q, "spine_request_total"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"a","target":"slow","protocol":"grpc","status":"ok"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"a","target":"jitter","protocol":"http","status":"ok"},"value":[1700000000,"10"]}
+				{"metric":{"caller":"a","target":"coarse","protocol":"grpc","status":"ok"},"value":[1700000000,"10"]},
+				{"metric":{"caller":"a","target":"fine","protocol":"http","status":"ok"},"value":[1700000000,"10"]}
 			]}}`))
-		case strings.Contains(q, "spine_upstream_ttfb_seconds_bucket"),
-			strings.Contains(q, "spine_upstream_duration_seconds_bucket"):
-			// slow: 8 из 10 запросов ушли в +Inf (>10s) -> p95 должен ограничиться верхним конечным бакетом 10s (10000ms)
-			// jitter: le=0.25 чуть меньше le=0.1 из-за джиттера экстраполяции rate() -> монотонность выравнивает до 5.0
+		case strings.Contains(q, "spine_upstream_ttfb_seconds"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
-				{"metric":{"caller":"a","target":"slow","protocol":"grpc","le":"10"},"value":[1700000000,"2"]},
-				{"metric":{"caller":"a","target":"slow","protocol":"grpc","le":"+Inf"},"value":[1700000000,"10"]},
-				{"metric":{"caller":"a","target":"jitter","protocol":"http","le":"0.1"},"value":[1700000000,"5.0"]},
-				{"metric":{"caller":"a","target":"jitter","protocol":"http","le":"0.25"},"value":[1700000000,"4.98"]},
-				{"metric":{"caller":"a","target":"jitter","protocol":"http","le":"0.5"},"value":[1700000000,"10.0"]},
-				{"metric":{"caller":"a","target":"jitter","protocol":"http","le":"+Inf"},"value":[1700000000,"10.0"]}
+				{"metric":{"caller":"a","target":"coarse","protocol":"grpc"},"histogram":[1700000000,{"count":"10","sum":"2","buckets":[[0,"0.1","0.4","10"]]}]},
+				{"metric":{"caller":"a","target":"fine","protocol":"http"},"histogram":[1700000000,{"count":"10","sum":"2","buckets":[[0,"0.1","0.2","5"],[0,"0.2","0.4","5"]]}]}
 			]}}`))
 		default:
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
@@ -281,17 +281,12 @@ func TestHistogramQuantileEdgeCases(t *testing.T) {
 	svc := promSvc.New(mock.URL, nil)
 	topo, err := svc.GetTopology(context.Background(), "5m", "")
 	require.NoError(t, err)
+	require.True(t, topo.Available)
 	require.Len(t, topo.Edges, 2)
 
-	byTarget := map[string]promModel.Edge{}
-	for _, e := range topo.Edges {
-		byTarget[e.Target] = e
-	}
-	assert.Equal(t, 10000.0, byTarget["slow"].P95UpstreamMs)
-	assert.Equal(t, 10000.0, byTarget["slow"].P99UpstreamMs)
-	assert.Equal(t, 100.0, byTarget["jitter"].P50UpstreamMs)
-	// rank=9.5 на интервале (0.25..0.5] с prevCount=5.0, count=5.0: 0.25 + 0.25*(4.5/5.0) = 0.475s = 475ms
-	assert.Equal(t, 475.0, byTarget["jitter"].P95UpstreamMs)
+	assert.InDelta(t, 200.0, topo.Summary.P50UpstreamMs, 0.001)
+	wantP95 := 0.1 * math.Pow(4.0, 0.95) * 1000
+	assert.InDelta(t, wantP95, topo.Summary.P95UpstreamMs, 0.01)
 }
 
 type mockCache struct {
@@ -328,16 +323,21 @@ func (m *mockCache) Set(_ context.Context, key string, value []byte, ttl time.Du
 	return nil
 }
 
-func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
+func TestPrometheusCacheAdaptiveTTLAndSingleflight(t *testing.T) {
 	var promCalls atomic.Int32
+	gate := make(chan struct{})
+	var gateOnce sync.Once
 
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		promCalls.Add(1)
 		q := r.URL.Query().Get("query")
+		if strings.Contains(q, "[24h]") {
+			<-gate
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.URL.Path, "/api/v1/query_range") {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
-				{"metric":{"status":"ok","le":"+Inf"},"values":[[1700000000,"5.0"]]}
+				{"metric":{"status":"ok"},"values":[[1700000000,"5.0"]]}
 			]}}`))
 			return
 		}
@@ -354,15 +354,14 @@ func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
 	cache := newMockCache()
 	svc := promSvc.New(mock.URL, cache)
 
-	// 1. Первый вызов GetTopology — промах кэша (4 запроса в Prometheus) + запись с TTL 5s
+	// 1. 5m -> TTL 10s, повторный вызов из кэша с независимой копией
 	topo1, err := svc.GetTopology(context.Background(), "5m", "ttfb")
 	require.NoError(t, err)
 	require.True(t, topo1.Available)
 	assert.Equal(t, 12.5, topo1.Summary.TotalRPS)
 	assert.Equal(t, int32(4), promCalls.Load())
-	assert.Equal(t, 5*time.Second, cache.lastTTL)
+	assert.Equal(t, 10*time.Second, cache.lastTTL)
 
-	// Повторный вызов с тем же окном и режимом — попадание в кэш (0 новых запросов в Prometheus), возвращается независимая копия
 	topo1.Nodes = []promModel.Node{{Name: "mutated"}}
 	topo2, err := svc.GetTopology(context.Background(), "5m", "")
 	require.NoError(t, err)
@@ -375,7 +374,31 @@ func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(8), promCalls.Load())
 
-	// 2. GetMethods и GetSeries — промах, затем попадание в кэш
+	// 2. Singleflight + адаптивный TTL 2m для 24h: 5 параллельных вызовов делают только 1 набор из 4 запросов в Prometheus
+	promCalls.Store(0)
+	const concurrency = 5
+	var wg sync.WaitGroup
+	results := make([]*promModel.Topology, concurrency)
+	for i := range concurrency {
+		wg.Go(func() {
+			res, gErr := svc.GetTopology(context.Background(), "24h", "ttfb")
+			require.NoError(t, gErr)
+			res.Nodes = []promModel.Node{{Name: "goroutine-local"}}
+			results[i] = res
+		})
+	}
+	time.Sleep(30 * time.Millisecond)
+	gateOnce.Do(func() { close(gate) })
+	wg.Wait()
+
+	assert.Equal(t, int32(4), promCalls.Load())
+	assert.Equal(t, 2*time.Minute, cache.lastTTL)
+	for _, r := range results {
+		require.True(t, r.Available)
+		assert.Equal(t, 12.5, r.Summary.TotalRPS)
+	}
+
+	// 3. GetMethods и GetSeries — промах (15m -> TTL 15s), затем попадание в кэш
 	promCalls.Store(0)
 	mFilter := promModel.MethodsFilter{Window: "15m", Caller: "api"}
 	m1, err := svc.GetMethods(context.Background(), mFilter)
@@ -383,6 +406,7 @@ func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
 	require.True(t, m1.Available)
 	require.Len(t, m1.Methods, 1)
 	assert.Equal(t, int32(2), promCalls.Load())
+	assert.Equal(t, 15*time.Second, cache.lastTTL)
 
 	m2, err := svc.GetMethods(context.Background(), mFilter)
 	require.NoError(t, err)
@@ -390,18 +414,19 @@ func TestPrometheusCacheHitMissAndFailOpen(t *testing.T) {
 	assert.Equal(t, int32(2), promCalls.Load())
 
 	promCalls.Store(0)
-	sFilter := promModel.SeriesFilter{Window: "15m", Caller: "api", Method: "POST /v1/a:b?x=1&y=2"}
+	sFilter := promModel.SeriesFilter{Window: "1h", Caller: "api", Method: "POST /v1/a:b?x=1&y=2"}
 	s1, err := svc.GetSeries(context.Background(), sFilter)
 	require.NoError(t, err)
 	require.True(t, s1.Available)
 	assert.Equal(t, int32(3), promCalls.Load())
+	assert.Equal(t, 30*time.Second, cache.lastTTL)
 
 	s2, err := svc.GetSeries(context.Background(), sFilter)
 	require.NoError(t, err)
 	require.True(t, s2.Available)
 	assert.Equal(t, int32(3), promCalls.Load())
 
-	// 3. Fail-open: если Redis возвращает ошибку, запрос не падает, а идёт напрямую в Prometheus
+	// 4. Fail-open: если Redis возвращает ошибку, запрос идёт напрямую в Prometheus
 	cache.mu.Lock()
 	cache.failErr = errors.New("redis connection refused")
 	cache.mu.Unlock()

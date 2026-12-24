@@ -369,9 +369,31 @@ async function loadAll() {
   }
 }
 
+function pollIntervalMs(w: WindowKey): number {
+  switch (w) {
+    case '5m':
+    case '15m':
+      return 15000
+    case '24h':
+      return 60000
+    default:
+      return 30000
+  }
+}
+
+function restartPollTimer() {
+  if (timer) clearInterval(timer)
+  timer = setInterval(() => {
+    if (!document.hidden && !loadInFlight) {
+      void loadAll()
+    }
+  }, pollIntervalMs(windowVal.value))
+}
+
 function setWindow(w: WindowKey) {
   windowVal.value = w
   syncUrlState()
+  restartPollTimer()
   void loadAll()
 }
 
@@ -3389,11 +3411,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
   document.addEventListener('visibilitychange', onVisibilityChange)
   void loadAll()
-  timer = setInterval(() => {
-    if (!document.hidden && !loadInFlight) {
-      void loadAll()
-    }
-  }, 12000)
+  restartPollTimer()
 })
 
 onUnmounted(() => {
